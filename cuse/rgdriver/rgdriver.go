@@ -1,0 +1,120 @@
+// Copyright (c) 2016-2026 AtomAI, All rights reserved.
+//
+// See the COPYRIGHT file at the top-level directory of this distribution and at
+// https://github.com/go-vgo/robotgo/blob/master/LICENSE
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0>
+//
+// This file may not be copied, modified, or distributed
+// except according to those terms.
+
+package rgdriver
+
+import (
+	"errors"
+	"image"
+
+	"github.com/go-vgo/robotgo"
+	"github.com/go-vgo/robotgo/cuse"
+)
+
+var errNilCapture = errors.New("rgdriver: CaptureImg returned a nil image without error")
+var errAccessDenied = errors.New("rgdriver: screen and input access not granted")
+
+type backend struct {
+	getScreenSize func() (int, int)
+	scaleF        func(...int) float64
+	captureImg    func(...int) (image.Image, error)
+	move          func(int, int, ...int) error
+	location      func() (int, int)
+	click         func(...any) error
+	toggle        func(...any) error
+	keyToggle     func(string, ...any) error
+	keyTap        func(string, ...any) error
+	typeStr       func(string, ...int) error
+	scrollDir     func(int, ...any) error
+	checkAccess   func(bool) bool
+}
+
+type Driver struct{ b backend }
+
+var _ cuse.Driver = (*Driver)(nil)
+var _ interface{ Access() error } = (*Driver)(nil)
+
+func New() *Driver {
+	return newWithBackend(backend{
+		getScreenSize: robotgo.GetScreenSize,
+		scaleF:        robotgo.ScaleF,
+		captureImg:    robotgo.CaptureImg,
+		move:          robotgo.Move,
+		location:      robotgo.Location,
+		click:         robotgo.Click,
+		toggle:        robotgo.Toggle,
+		keyToggle:     robotgo.KeyToggle,
+		keyTap:        robotgo.KeyTap,
+		typeStr:       robotgo.TypeStr,
+		scrollDir:     robotgo.ScrollDir,
+		checkAccess:   robotgo.CheckAccess,
+	})
+}
+
+func newWithBackend(b backend) *Driver { return &Driver{b: b} }
+
+func (d *Driver) Access() error {
+	if d.b.checkAccess(false) {
+		return nil
+	}
+	return errAccessDenied
+}
+
+func (d *Driver) ScreenSize() (int, int) { return d.b.getScreenSize() }
+
+func (d *Driver) ScaleF() float64 { return d.b.scaleF() }
+
+func (d *Driver) Capture(x, y, w, h int) (image.Image, error) {
+	img, err := d.b.captureImg(x, y, w, h)
+	if err != nil {
+		return img, err
+	}
+	if img == nil {
+		return nil, errNilCapture
+	}
+	return img, nil
+}
+
+func (d *Driver) Move(x, y int) error { return d.b.move(x, y) }
+
+func (d *Driver) Location() (int, int) { return d.b.location() }
+
+func (d *Driver) Click(button string, double bool) error { return d.b.click(button, double) }
+
+func (d *Driver) Toggle(button string, down bool) error {
+	state := "up"
+	if down {
+		state = "down"
+	}
+	return d.b.toggle(button, state)
+}
+
+func (d *Driver) KeyToggle(key string, down bool) error {
+	state := "up"
+	if down {
+		state = "down"
+	}
+	return d.b.keyToggle(key, state)
+}
+
+func (d *Driver) KeyTap(key string, mods ...string) error {
+	args := make([]any, len(mods))
+	for i, mod := range mods {
+		args[i] = mod
+	}
+	return d.b.keyTap(key, args...)
+}
+
+func (d *Driver) Type(text string) error { return d.b.typeStr(text) }
+
+func (d *Driver) Scroll(amount int, direction string) error {
+	return d.b.scrollDir(amount, direction)
+}
