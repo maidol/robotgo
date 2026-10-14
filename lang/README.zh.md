@@ -670,38 +670,82 @@ touch "$stop_file"  # 紧急停止；删除该文件即可恢复
 
 ### HTTP 模式（远程）
 
-HTTP 模式只监听回环地址；远程访问必须使用 SSH 隧道。`--transport` 默认是 `stdio`，启用 HTTP 时使用 `--transport http`。`--addr` 覆盖 `ROBOTGO_MCP_ADDR`，其默认值为 `127.0.0.1:7788`。非回环地址会被拒绝。启动服务的进程环境中必须设置至少 32 字节的 `ROBOTGO_MCP_TOKEN`；没有 token 命令行参数，token 也不会写入日志。
+HTTP 模式只监听回环地址。`--transport` 默认是 `stdio`，启用 HTTP 时使用 `--transport http`。`--addr` 覆盖 `ROBOTGO_MCP_ADDR`，其默认值为 `127.0.0.1:7788`。非回环地址会被拒绝。启动服务的进程环境中必须设置至少 32 字节的 `ROBOTGO_MCP_TOKEN`；没有 token 命令行参数，token 也不会写入日志。
 
-在 Windows（或其他被操作的机器）上，生成 token 并在启动服务时提供该环境变量：
+带 `Origin` 头的请求会被拒绝，因此浏览器客户端无法连接，这是有意设计。如果使用 `left_mouse_down`，请配对调用 `left_mouse_up`：按住的鼠标键会在进程退出时释放，而不是在 HTTP 会话结束时释放。
 
-```sh
-export ROBOTGO_MCP_TOKEN="$(openssl rand -hex 32)"
-robotgo-mcp --transport http --addr 127.0.0.1:7788
-```
+#### 远程 Windows 部署
 
-在本机打开 SSH 隧道：
+本节假定 Windows 是你日常使用的电脑：保持登录，服务运行在你已登录的桌面会话里。由 Windows 向运行 Claude Code 的机器（下称宿主机）发起反向 SSH 隧道。服务端和客户端都只使用回环地址。
 
-```sh
-ssh -N -L 7788:127.0.0.1:7788 <user>@<windows>
-```
+> **风险：** agent 只能操作未锁定的桌面，所以服务运行期间，任何能接触到这台 Windows 的人也都能直接使用它。不用时用 Ctrl+C 停掉服务，并按 Win+L 锁屏。
 
-在本机 `.mcp.json` 中配置 MCP 客户端：
+1. 在宿主机上、robotgo 仓库根目录下，编译 Windows 可执行文件并生成 token。请在你自己的终端里运行，不要在 Claude Code 的 `!` 提示符里运行，以免 token 进入会话记录：
 
-```json
-{
-  "mcpServers": {
-    "robotgo-remote": {
-      "type": "http",
-      "url": "http://127.0.0.1:7788/mcp",
-      "headers": {
-        "Authorization": "Bearer ${ROBOTGO_MCP_TOKEN}"
-      }
-    }
-  }
-}
-```
+   ```sh
+   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags purego -o robotgo-mcp.exe ./cmd/robotgo-mcp
+   export ROBOTGO_MCP_TOKEN="$(openssl rand -hex 32)"
+   printf '%s\n' "$ROBOTGO_MCP_TOKEN"  # copy it once; start Claude Code from this same shell later
+   ```
 
-这里展示了 header 中的 `${ROBOTGO_MCP_TOKEN}` 展开写法，但尚未通过真实客户端验证；该项留待 M5 检查。带 `Origin` 头的请求会被拒绝，因此浏览器客户端无法连接，这是有意设计。如果使用 `left_mouse_down`，请配对调用 `left_mouse_up`：按住的鼠标键会在进程退出时释放，而不是在 HTTP 会话结束时释放。Windows 环境变量设置和自动启动说明留待 M5。
+   ARM 版 Windows 使用 `GOARCH=arm64`。
+
+2. 把 `robotgo-mcp.exe` 拷到 Windows 的 `%USERPROFILE%\bin`，例如在 Windows 的 PowerShell 里运行：
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:USERPROFILE\bin" | Out-Null
+   scp <user>@<host>:<path-to-robotgo>/robotgo-mcp.exe "$env:USERPROFILE\bin\"
+   ```
+
+3. 让 agent 工作期间桌面保持可用。在「设置」里把「如果你已离开，Windows 应在何时要求你重新登录」设为「从不」，关闭屏幕保护程序（或取消勾选「在恢复时显示登录屏幕」），关闭「动态锁」，并把睡眠设为「从不」。锁屏或睡眠时无法操作，睡眠还会断开隧道。
+
+4. 在已登录桌面上打开的 PowerShell 窗口里启动服务。不要通过 SSH 启动：SSH 启动的进程运行在 session 0，没有桌面。在提示处粘贴 token；输入不会回显，也不会写进 PowerShell 历史：
+
+   ```powershell
+   $env:ROBOTGO_MCP_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'ROBOTGO_MCP_TOKEN' -AsSecureString)).Password
+   & "$env:USERPROFILE\bin\robotgo-mcp.exe" --transport http --addr 127.0.0.1:7788
+   ```
+
+   保持这个窗口打开；关闭窗口或按 Ctrl+C 会停止服务。Windows 上的急停文件是 `%APPDATA%\robotgo-mcp\STOP`，审计日志是 `%APPDATA%\robotgo-mcp\actions.jsonl`：
+
+   ```powershell
+   New-Item -ItemType File -Force "$env:APPDATA\robotgo-mcp\STOP"  # emergency stop
+   Remove-Item "$env:APPDATA\robotgo-mcp\STOP"  # resume
+   ```
+
+5. 在 Windows 上另开一个 PowerShell 窗口，建立反向隧道：
+
+   ```powershell
+   ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 127.0.0.1:7788:127.0.0.1:7788 <user>@<host>
+   ```
+
+   这样宿主机上的 `127.0.0.1:7788` 就能到达服务。如果 Claude Code 运行在宿主机回环地址到不了的地方（例如容器里），其余各跳由你自己接通。要求是 Claude Code 能在它自己的回环地址上打开 `http://127.0.0.1:7788/mcp`。不要改让客户端连局域网或网桥地址（例如 `172.17.0.1`）：服务会以 403 拒绝非回环的 `Host` 头。每一跳都尽量只监听回环地址；某一跳监听非回环地址，就把端口暴露给了那个网络，只剩 token 一道门。
+
+6. 在宿主机的 `.mcp.json` 中配置 Claude Code：
+
+   ```json
+   {
+     "mcpServers": {
+       "robotgo-remote": {
+         "type": "http",
+         "url": "http://127.0.0.1:7788/mcp",
+         "headers": {
+           "Authorization": "Bearer ${ROBOTGO_MCP_TOKEN}"
+         }
+       }
+     }
+   }
+   ```
+
+   在第 1 步 export 了 `ROBOTGO_MCP_TOKEN` 的那个 shell 里启动 Claude Code，并在询问时批准项目服务 `robotgo-remote`；批准之前，`claude mcp list` 会显示它为 `Pending approval`。然后检查：
+
+   ```sh
+   claude mcp list
+   ```
+
+   `robotgo-remote` 应显示 `Connected`。如果没有，在 Windows 上用 `Get-Content "$env:APPDATA\robotgo-mcp\actions.jsonl" -Tail 3` 查看审计日志的最后几行。`"reason":"auth"` 表示 token 没有送到，例如启动 Claude Code 的 shell 里没有设置 `ROBOTGO_MCP_TOKEN`。`"reason":"host"` 表示客户端用了非回环地址。没有新增的行，表示请求没有到达服务，请检查隧道。
+
+header 中的 `${ROBOTGO_MCP_TOKEN}` 展开按 Claude Code 文档里的 `${VAR}` 写法配置，但尚未在这套部署上端到端确认。
 
 ## Authors
 

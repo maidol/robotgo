@@ -679,38 +679,82 @@ Override paths with `--stop-file PATH` or `--audit-log PATH`, or set `ROBOTGO_MC
 
 ### HTTP mode (remote)
 
-HTTP mode listens on loopback only; use an SSH tunnel for remote access. `--transport` defaults to `stdio`; use `--transport http` to enable HTTP. `--addr` overrides `ROBOTGO_MCP_ADDR`, which defaults to `127.0.0.1:7788`. Non-loopback addresses are rejected. `ROBOTGO_MCP_TOKEN` must be set to at least 32 bytes in the server process environment; there is no token command-line flag, and the token is not logged.
+HTTP mode listens on loopback only. `--transport` defaults to `stdio`; use `--transport http` to enable HTTP. `--addr` overrides `ROBOTGO_MCP_ADDR`, which defaults to `127.0.0.1:7788`. Non-loopback addresses are rejected. `ROBOTGO_MCP_TOKEN` must be set to at least 32 bytes in the server process environment; there is no token command-line flag, and the token is not logged.
 
-On the Windows (or other operated) machine, generate a token in the environment used to start the server:
+Requests with an `Origin` header are rejected, so browser clients cannot connect by design. If you use `left_mouse_down`, pair it with `left_mouse_up`: held buttons are released when the process exits, not when an HTTP session ends.
 
-```sh
-export ROBOTGO_MCP_TOKEN="$(openssl rand -hex 32)"
-robotgo-mcp --transport http --addr 127.0.0.1:7788
-```
+#### Remote Windows setup
 
-On the local machine, open the SSH tunnel:
+This setup assumes the Windows machine is a computer you use every day: you stay signed in, and the server runs in your signed-in desktop session. Windows opens a reverse SSH tunnel to the machine where you run Claude Code (called the host below). The server and the client both use loopback addresses only.
 
-```sh
-ssh -N -L 7788:127.0.0.1:7788 <user>@<windows>
-```
+> **Risk:** the agent can only operate an unlocked desktop, so while the server is running, anyone with physical access to the Windows machine can use it too. When you are not using it, stop the server with Ctrl+C and lock the screen with Win+L.
 
-Configure the local MCP client in `.mcp.json`:
+1. On the host, from the robotgo repository root, build the Windows binary and generate a token. Run these in your own terminal, not in a Claude Code `!` prompt, so the token does not end up in a transcript:
 
-```json
-{
-  "mcpServers": {
-    "robotgo-remote": {
-      "type": "http",
-      "url": "http://127.0.0.1:7788/mcp",
-      "headers": {
-        "Authorization": "Bearer ${ROBOTGO_MCP_TOKEN}"
-      }
-    }
-  }
-}
-```
+   ```sh
+   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags purego -o robotgo-mcp.exe ./cmd/robotgo-mcp
+   export ROBOTGO_MCP_TOKEN="$(openssl rand -hex 32)"
+   printf '%s\n' "$ROBOTGO_MCP_TOKEN"  # copy it once; start Claude Code from this same shell later
+   ```
 
-The `${ROBOTGO_MCP_TOKEN}` header expansion is documented here but has not been verified with a real client; that check is for M5. Requests with an `Origin` header are rejected, so browser clients cannot connect by design. If you use `left_mouse_down`, pair it with `left_mouse_up`: held buttons are released when the process exits, not when an HTTP session ends. Windows environment setup and automatic startup instructions are deferred to M5.
+   For Windows on ARM, use `GOARCH=arm64`.
+
+2. Copy `robotgo-mcp.exe` to `%USERPROFILE%\bin` on Windows, for example from PowerShell on Windows:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:USERPROFILE\bin" | Out-Null
+   scp <user>@<host>:<path-to-robotgo>/robotgo-mcp.exe "$env:USERPROFILE\bin\"
+   ```
+
+3. Keep the Windows desktop usable while the agent works. In Settings, set "If you've been away, when should Windows require you to sign in again" to Never, turn off the screen saver (or clear "On resume, display logon screen"), turn off Dynamic lock, and set sleep to Never. A locked or sleeping machine cannot be operated, and sleep also drops the tunnel.
+
+4. Start the server in a PowerShell window opened on the signed-in desktop. Do not start it over SSH: processes started by SSH run in session 0, which has no desktop. Paste the token at the prompt; it is not echoed and not saved in PowerShell history:
+
+   ```powershell
+   $env:ROBOTGO_MCP_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'ROBOTGO_MCP_TOKEN' -AsSecureString)).Password
+   & "$env:USERPROFILE\bin\robotgo-mcp.exe" --transport http --addr 127.0.0.1:7788
+   ```
+
+   Keep this window open; closing it or pressing Ctrl+C stops the server. On Windows the stop file is `%APPDATA%\robotgo-mcp\STOP` and the audit log is `%APPDATA%\robotgo-mcp\actions.jsonl`:
+
+   ```powershell
+   New-Item -ItemType File -Force "$env:APPDATA\robotgo-mcp\STOP"  # emergency stop
+   Remove-Item "$env:APPDATA\robotgo-mcp\STOP"  # resume
+   ```
+
+5. Open the reverse tunnel from a second PowerShell window on Windows:
+
+   ```powershell
+   ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 127.0.0.1:7788:127.0.0.1:7788 <user>@<host>
+   ```
+
+   This makes `127.0.0.1:7788` on the host reach the server. If Claude Code runs where the host's loopback is not reachable (for example inside a container), connecting the remaining hops is up to you. The requirement is that Claude Code can open `http://127.0.0.1:7788/mcp` on its own loopback. Do not point the client at a LAN or bridge address such as `172.17.0.1` instead: the server rejects non-loopback `Host` headers with 403. Prefer loopback listeners on every hop; a hop that listens on a non-loopback address exposes the port to that network and leaves the token as the only gate.
+
+6. Configure Claude Code on the host in `.mcp.json`:
+
+   ```json
+   {
+     "mcpServers": {
+       "robotgo-remote": {
+         "type": "http",
+         "url": "http://127.0.0.1:7788/mcp",
+         "headers": {
+           "Authorization": "Bearer ${ROBOTGO_MCP_TOKEN}"
+         }
+       }
+     }
+   }
+   ```
+
+   Start Claude Code from the shell where you exported `ROBOTGO_MCP_TOKEN` in step 1 and approve the `robotgo-remote` project server when asked; until then, `claude mcp list` shows it as `Pending approval`. Then check:
+
+   ```sh
+   claude mcp list
+   ```
+
+   `robotgo-remote` should show `Connected`. If it does not, read the last lines of the audit log on Windows with `Get-Content "$env:APPDATA\robotgo-mcp\actions.jsonl" -Tail 3`. `"reason":"auth"` means the token did not arrive, for example because `ROBOTGO_MCP_TOKEN` is not set in the shell that started Claude Code. `"reason":"host"` means the client used a non-loopback address. No new line means the request did not reach the server, so check the tunnel.
+
+The `${ROBOTGO_MCP_TOKEN}` header expansion follows Claude Code's documented `${VAR}` syntax but has not yet been confirmed end to end with this setup.
 
 ## Authors
 
