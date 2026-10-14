@@ -661,7 +661,7 @@ func main() {
 
 ## Computer Use MCP
 
-`robotgo-mcp` exposes RobotGo's computer-use actions as 17 MCP tools over **stdio only**. Build it with the pure-Go backend. On Linux with X11, set `CGO_ENABLED=0` and use `-tags "purego,x11"`:
+`robotgo-mcp` exposes RobotGo's computer-use actions as 17 MCP tools over stdio by default. An opt-in HTTP mode for remote access is documented below. Build it with the pure-Go backend. On Linux with X11, set `CGO_ENABLED=0` and use `-tags "purego,x11"`:
 
 ```sh
 mkdir -p ~/bin
@@ -677,7 +677,40 @@ touch "$stop_file"  # emergency stop; remove the file to resume
 
 Override paths with `--stop-file PATH` or `--audit-log PATH`, or set `ROBOTGO_MCP_STOP` and `ROBOTGO_MCP_AUDIT`. Command-line flags take precedence over environment variables. Audit records are appended; the `type` tool's text payload is not recorded. The audit directory is created with mode `0700` and the log file with mode `0600` on systems that support Unix permissions.
 
-This release supports stdio only. Remote Windows operation is planned for a later stage (M5); it is not available yet.
+### HTTP mode (remote)
+
+HTTP mode listens on loopback only; use an SSH tunnel for remote access. `--transport` defaults to `stdio`; use `--transport http` to enable HTTP. `--addr` overrides `ROBOTGO_MCP_ADDR`, which defaults to `127.0.0.1:7788`. Non-loopback addresses are rejected. `ROBOTGO_MCP_TOKEN` must be set to at least 32 bytes in the server process environment; there is no token command-line flag, and the token is not logged.
+
+On the Windows (or other operated) machine, generate a token in the environment used to start the server:
+
+```sh
+export ROBOTGO_MCP_TOKEN="$(openssl rand -hex 32)"
+robotgo-mcp --transport http --addr 127.0.0.1:7788
+```
+
+On the local machine, open the SSH tunnel:
+
+```sh
+ssh -N -L 7788:127.0.0.1:7788 <user>@<windows>
+```
+
+Configure the local MCP client in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "robotgo-remote": {
+      "type": "http",
+      "url": "http://127.0.0.1:7788/mcp",
+      "headers": {
+        "Authorization": "Bearer ${ROBOTGO_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+The `${ROBOTGO_MCP_TOKEN}` header expansion is documented here but has not been verified with a real client; that check is for M5. Requests with an `Origin` header are rejected, so browser clients cannot connect by design. If you use `left_mouse_down`, pair it with `left_mouse_up`: held buttons are released when the process exits, not when an HTTP session ends. Windows environment setup and automatic startup instructions are deferred to M5.
 
 ## Authors
 

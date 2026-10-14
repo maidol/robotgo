@@ -12,6 +12,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -19,6 +20,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,20 +41,27 @@ type commandExecutor interface {
 }
 
 type Dependencies struct {
-	Getenv        func(string) string
-	UserConfigDir func() (string, error)
-	HomeDir       func() (string, error)
-	NewRoot       func() (context.Context, context.CancelFunc)
-	NewDriver     func() (cuse.Driver, error)
-	SelfCheck     func(cuse.Driver) error
-	OpenAudit     func(string) (io.WriteCloser, error)
-	NewGuard      func(guard.Config) (cuse.Gate, error)
-	NewExecutor   func(cuse.Driver, cuse.Gate, cuse.ScaleConfig) (commandExecutor, error)
-	NewServer     func(context.Context, mcpserver.Executor) *mcp.Server
-	RunServer     func(context.Context, *mcp.Server, io.Reader, io.Writer) error
+	Getenv         func(string) string
+	UserConfigDir  func() (string, error)
+	HomeDir        func() (string, error)
+	NewRoot        func() (context.Context, context.CancelFunc)
+	NewDriver      func() (cuse.Driver, error)
+	SelfCheck      func(cuse.Driver) error
+	OpenAudit      func(string) (io.WriteCloser, error)
+	NewGuard       func(guard.Config) (cuse.Gate, error)
+	NewExecutor    func(cuse.Driver, cuse.Gate, cuse.ScaleConfig) (commandExecutor, error)
+	NewServer      func(context.Context, mcpserver.Executor) *mcp.Server
+	RunServer      func(context.Context, *mcp.Server, io.Reader, io.Writer) error
+	ListenLoopback func(string) (net.Listener, error)
+	NewHTTPHandler func(*mcp.Server) http.Handler
 }
 
+var defaultListenLoopback = guard.ListenLoopback
+
 type config struct {
+	transport   string
+	addr        string
+	token       string
 	maxLongEdge int
 	dryRun      bool
 	stopFile    string
@@ -87,12 +97,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		return 1
 	}
 	defer audit.Close()
-	token := make([]byte, 32)
-	if _, err := rand.Read(token); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+	token := cfg.token
+	if cfg.transport == "stdio" {
+		randomToken := make([]byte, 32)
+		if _, err := rand.Read(randomToken); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		token = hex.EncodeToString(randomToken)
 	}
-	gate, err := deps.NewGuard(guard.Config{Token: hex.EncodeToString(token), StopFile: cfg.stopFile, Audit: audit})
+	gate, err := deps.NewGuard(guard.Config{Token: token, StopFile: cfg.stopFile, Audit: audit})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -103,7 +117,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		return 1
 	}
 	server := deps.NewServer(rootCtx, executor)
-	runErr := deps.RunServer(rootCtx, server, stdin, stdout)
+	var runErr error
+	if cfg.transport == "http" {
+		httpGuard, ok := gate.(*guard.Guard)
+		if !ok {
+			runErr = errors.New("robotgo-mcp: HTTP transport requires guard gate")
+		} else {
+			runErr = serveHTTP(rootCtx, cfg, httpGuard, server, deps, stderr)
+		}
+	} else {
+		runErr = deps.RunServer(rootCtx, server, stdin, stdout)
+	}
 	closeErr := shutdown(cancel, executor.Close)
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		fmt.Fprintln(stderr, runErr)
@@ -114,6 +138,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		return 1
 	}
 	return 0
+}
+
+func serveHTTP(rootCtx context.Context, cfg config, g *guard.Guard, server *mcp.Server, deps Dependencies, stderr io.Writer) error {
+	ln, err := deps.ListenLoopback(cfg.addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", deps.NewHTTPHandler(server))
+	if _, err := fmt.Fprintln(stderr, ln.Addr()); err != nil {
+		return err
+	}
+	return g.Serve(rootCtx, ln, mux)
 }
 
 func completeDependencies(deps Dependencies) Dependencies {
@@ -156,19 +195,44 @@ func completeDependencies(deps Dependencies) Dependencies {
 			return server.Run(ctx, &mcp.StdioTransport{})
 		}
 	}
+	if deps.ListenLoopback == nil {
+		deps.ListenLoopback = defaultListenLoopback
+	}
+	if deps.NewHTTPHandler == nil {
+		deps.NewHTTPHandler = func(server *mcp.Server) http.Handler {
+			return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, new(mcp.StreamableHTTPOptions))
+		}
+	}
 	return deps
 }
 
 func parseConfig(args []string, deps Dependencies) (config, error) {
-	cfg := config{maxLongEdge: 1920, stopFile: deps.Getenv("ROBOTGO_MCP_STOP"), auditLog: deps.Getenv("ROBOTGO_MCP_AUDIT")}
+	cfg := config{
+		transport:   "stdio",
+		addr:        cmp.Or(deps.Getenv("ROBOTGO_MCP_ADDR"), "127.0.0.1:7788"),
+		maxLongEdge: 1920,
+		stopFile:    deps.Getenv("ROBOTGO_MCP_STOP"),
+		auditLog:    deps.Getenv("ROBOTGO_MCP_AUDIT"),
+	}
 	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	flags.StringVar(&cfg.transport, "transport", cfg.transport, "MCP transport: stdio or http")
+	flags.StringVar(&cfg.addr, "addr", cfg.addr, "HTTP listen address (loopback only)")
 	flags.IntVar(&cfg.maxLongEdge, "max-long-edge", cfg.maxLongEdge, "maximum screenshot long edge")
 	flags.BoolVar(&cfg.dryRun, "dry-run", false, "suppress input actions")
 	flags.StringVar(&cfg.stopFile, "stop-file", cfg.stopFile, "emergency stop file")
 	flags.StringVar(&cfg.auditLog, "audit-log", cfg.auditLog, "append-only audit log")
 	if err := flags.Parse(args); err != nil {
 		return config{}, fmt.Errorf("robotgo-mcp: %w", err)
+	}
+	if cfg.transport != "stdio" && cfg.transport != "http" {
+		return config{}, fmt.Errorf("robotgo-mcp: unsupported transport %q", cfg.transport)
+	}
+	if cfg.transport == "http" {
+		cfg.token = deps.Getenv("ROBOTGO_MCP_TOKEN")
+		if len(cfg.token) < 32 {
+			return config{}, fmt.Errorf("robotgo-mcp: ROBOTGO_MCP_TOKEN must be at least 32 bytes")
+		}
 	}
 	if cfg.maxLongEdge <= 0 || cfg.maxLongEdge > 2576 {
 		return config{}, fmt.Errorf("robotgo-mcp: max-long-edge must be between 1 and 2576")

@@ -652,7 +652,7 @@ func main() {
 
 ## Computer Use MCP
 
-`robotgo-mcp` 通过 **仅限 stdio** 的 MCP 服务暴露 RobotGo 的 17 个计算机操作工具。使用纯 Go 后端构建。Linux 使用 X11 时，设置 `CGO_ENABLED=0` 并使用 `-tags "purego,x11"`：
+`robotgo-mcp` 默认通过 stdio 暴露 RobotGo 的 17 个计算机操作 MCP 工具。下文介绍可选的 HTTP 远程访问模式。使用纯 Go 后端构建。Linux 使用 X11 时，设置 `CGO_ENABLED=0` 并使用 `-tags "purego,x11"`：
 
 ```sh
 mkdir -p ~/bin
@@ -668,7 +668,40 @@ touch "$stop_file"  # 紧急停止；删除该文件即可恢复
 
 可用 `--stop-file PATH`、`--audit-log PATH` 覆盖路径，或设置 `ROBOTGO_MCP_STOP`、`ROBOTGO_MCP_AUDIT` 环境变量；命令行参数优先于环境变量。审计记录以追加方式写入；`type` 工具的文本内容不会写入审计日志。支持 Unix 权限的系统上，审计目录权限为 `0700`，日志文件权限为 `0600`。
 
-此版本仅支持 stdio。远程 Windows 操作计划在后续 M5 阶段实现，目前尚不可用。
+### HTTP 模式（远程）
+
+HTTP 模式只监听回环地址；远程访问必须使用 SSH 隧道。`--transport` 默认是 `stdio`，启用 HTTP 时使用 `--transport http`。`--addr` 覆盖 `ROBOTGO_MCP_ADDR`，其默认值为 `127.0.0.1:7788`。非回环地址会被拒绝。启动服务的进程环境中必须设置至少 32 字节的 `ROBOTGO_MCP_TOKEN`；没有 token 命令行参数，token 也不会写入日志。
+
+在 Windows（或其他被操作的机器）上，生成 token 并在启动服务时提供该环境变量：
+
+```sh
+export ROBOTGO_MCP_TOKEN="$(openssl rand -hex 32)"
+robotgo-mcp --transport http --addr 127.0.0.1:7788
+```
+
+在本机打开 SSH 隧道：
+
+```sh
+ssh -N -L 7788:127.0.0.1:7788 <user>@<windows>
+```
+
+在本机 `.mcp.json` 中配置 MCP 客户端：
+
+```json
+{
+  "mcpServers": {
+    "robotgo-remote": {
+      "type": "http",
+      "url": "http://127.0.0.1:7788/mcp",
+      "headers": {
+        "Authorization": "Bearer ${ROBOTGO_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+这里展示了 header 中的 `${ROBOTGO_MCP_TOKEN}` 展开写法，但尚未通过真实客户端验证；该项留待 M5 检查。带 `Origin` 头的请求会被拒绝，因此浏览器客户端无法连接，这是有意设计。如果使用 `left_mouse_down`，请配对调用 `left_mouse_up`：按住的鼠标键会在进程退出时释放，而不是在 HTTP 会话结束时释放。Windows 环境变量设置和自动启动说明留待 M5。
 
 ## Authors
 
