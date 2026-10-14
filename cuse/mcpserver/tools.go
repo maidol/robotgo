@@ -1,0 +1,321 @@
+// Copyright (c) 2016-2026 AtomAI, All rights reserved.
+//
+// See the COPYRIGHT file at the top-level directory of this distribution and at
+// https://github.com/go-vgo/robotgo/blob/master/LICENSE
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0>
+//
+// This file may not be copied, modified, or distributed
+// except according to those terms.
+
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/go-vgo/robotgo/cuse"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type toolSpec struct {
+	name        string
+	description string
+	action      string
+	schema      map[string]any
+}
+
+func objectSchema(properties map[string]any, required ...string) map[string]any {
+	if properties == nil {
+		properties = map[string]any{}
+	}
+	schema := map[string]any{
+		"type":                 "object",
+		"properties":           properties,
+		"additionalProperties": false,
+	}
+	if len(required) != 0 {
+		schema["required"] = required
+	}
+	return schema
+}
+
+func stringSchema() map[string]any  { return map[string]any{"type": "string"} }
+func integerSchema() map[string]any { return map[string]any{"type": "integer"} }
+
+func pointSchema() map[string]any {
+	return map[string]any{"type": "array", "items": integerSchema(), "minItems": 2, "maxItems": 2}
+}
+
+func regionSchema() map[string]any {
+	return map[string]any{"type": "array", "items": integerSchema(), "minItems": 4, "maxItems": 4}
+}
+
+var toolSpecs = []toolSpec{
+	{name: "screenshot", description: "Capture the full display and return it as an image.", action: "screenshot", schema: objectSchema(nil)},
+	{name: "zoom", description: "Capture a region at full resolution.", action: "zoom", schema: objectSchema(map[string]any{"region": regionSchema()}, "region")},
+	{name: "left_click", description: "Click the left mouse button.", action: "left_click", schema: clickSchema()},
+	{name: "right_click", description: "Click the right mouse button.", action: "right_click", schema: clickSchema()},
+	{name: "middle_click", description: "Click the middle mouse button.", action: "middle_click", schema: clickSchema()},
+	{name: "double_click", description: "Double-click the left mouse button.", action: "double_click", schema: clickSchema()},
+	{name: "triple_click", description: "Triple-click the left mouse button.", action: "triple_click", schema: clickSchema()},
+	{name: "left_click_drag", description: "Drag the left mouse button.", action: "left_click_drag", schema: objectSchema(map[string]any{"start_coordinate": pointSchema(), "coordinate": pointSchema(), "text": stringSchema()}, "start_coordinate", "coordinate")},
+	{name: "mouse_move", description: "Move the mouse cursor.", action: "mouse_move", schema: objectSchema(map[string]any{"coordinate": pointSchema()}, "coordinate")},
+	{name: "left_mouse_down", description: "Press the left mouse button at the current position.", action: "left_mouse_down", schema: objectSchema(nil)},
+	{name: "left_mouse_up", description: "Release the left mouse button at the current position.", action: "left_mouse_up", schema: objectSchema(nil)},
+	{name: "cursor_position", description: "Report the cursor position.", action: "cursor_position", schema: objectSchema(nil)},
+	{name: "scroll", description: "Scroll the mouse wheel.", action: "scroll", schema: objectSchema(map[string]any{
+		"scroll_direction": map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},
+		"scroll_amount":    integerSchema(), "coordinate": pointSchema(), "text": stringSchema(),
+	}, "scroll_direction", "scroll_amount")},
+	{name: "type", description: "Type literal text.", action: "type", schema: objectSchema(map[string]any{"text": stringSchema()}, "text")},
+	{name: "key", description: "Press a key or key combination.", action: "key", schema: objectSchema(map[string]any{"text": stringSchema(), "repeat": integerSchema()}, "text")},
+	{name: "hold_key", description: "Hold a key for a duration in seconds.", action: "hold_key", schema: objectSchema(map[string]any{"text": stringSchema(), "duration": map[string]any{"type": "number"}}, "text", "duration")},
+	{name: "wait", description: "Wait for a duration in seconds.", action: "wait", schema: objectSchema(map[string]any{"duration": map[string]any{"type": "number"}}, "duration")},
+}
+
+func clickSchema() map[string]any {
+	return objectSchema(map[string]any{"coordinate": pointSchema(), "text": stringSchema()})
+}
+
+func translateAction(name string, raw json.RawMessage) (cuse.Action, error) {
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
+		return cuse.Action{}, fmt.Errorf("mcpserver: %s arguments must be an object", name)
+	}
+	spec, ok := toolSpecByName(name)
+	if !ok {
+		return cuse.Action{}, fmt.Errorf("mcpserver: unknown tool %q", name)
+	}
+	if err := validateArguments(spec.schema, args); err != nil {
+		return cuse.Action{}, err
+	}
+
+	action := cuse.Action{Name: spec.action}
+	if data, ok := args["coordinate"]; ok {
+		point, err := decodePoint(data, "coordinate")
+		if err != nil {
+			return cuse.Action{}, err
+		}
+		action.Coordinate = point
+	}
+	if data, ok := args["region"]; ok {
+		var values []int
+		if err := json.Unmarshal(data, &values); err != nil || len(values) != 4 {
+			return cuse.Action{}, errors.New("mcpserver: region must contain four integers")
+		}
+		action.Region = &cuse.Region{X0: values[0], Y0: values[1], X1: values[2], Y1: values[3]}
+	}
+	if data, ok := args["start_coordinate"]; ok {
+		point, err := decodePoint(data, "start_coordinate")
+		if err != nil {
+			return cuse.Action{}, err
+		}
+		action.Start = point
+	}
+	if data, ok := args["coordinate"]; ok && name == "left_click_drag" {
+		point, err := decodePoint(data, "coordinate")
+		if err != nil {
+			return cuse.Action{}, err
+		}
+		action.End = point
+	}
+	if data, ok := args["text"]; ok {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return cuse.Action{}, errors.New("mcpserver: text must be a string")
+		}
+		switch name {
+		case "type":
+			action.Text = text
+		case "key", "hold_key":
+			action.Key = text
+		default:
+			if text != "" {
+				action.Modifiers = strings.Split(text, "+")
+			}
+		}
+	}
+	if data, ok := args["repeat"]; ok {
+		if err := json.Unmarshal(data, &action.Repeat); err != nil {
+			return cuse.Action{}, errors.New("mcpserver: repeat must be an integer")
+		}
+	} else if name == "key" {
+		action.Repeat = 1
+	}
+	if data, ok := args["scroll_amount"]; ok {
+		if err := json.Unmarshal(data, &action.Amount); err != nil {
+			return cuse.Action{}, errors.New("mcpserver: scroll_amount must be an integer")
+		}
+	}
+	if data, ok := args["scroll_direction"]; ok {
+		if err := json.Unmarshal(data, &action.Direction); err != nil {
+			return cuse.Action{}, errors.New("mcpserver: scroll_direction must be a string")
+		}
+	}
+	if data, ok := args["duration"]; ok {
+		var seconds float64
+		if err := json.Unmarshal(data, &seconds); err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
+			return cuse.Action{}, errors.New("mcpserver: duration must be a finite non-negative number of seconds")
+		}
+		nanoseconds := seconds * float64(time.Second)
+		if nanoseconds >= float64(math.MaxInt64) {
+			return cuse.Action{}, errors.New("mcpserver: duration exceeds the supported range")
+		}
+		action.Duration = time.Duration(nanoseconds)
+	}
+	return action, nil
+}
+
+func validateArguments(schema map[string]any, args map[string]json.RawMessage) error {
+	properties := schema["properties"].(map[string]any)
+	for key, raw := range args {
+		property, ok := properties[key]
+		if !ok {
+			return fmt.Errorf("mcpserver: unexpected argument %q", key)
+		}
+		if err := validateJSONValue(raw, property.(map[string]any)); err != nil {
+			return fmt.Errorf("mcpserver: invalid argument %q: %w", key, err)
+		}
+	}
+	if requiredFields, ok := schema["required"].([]string); ok {
+		for _, required := range requiredFields {
+			if _, ok := args[required]; !ok {
+				return fmt.Errorf("mcpserver: missing required argument %q", required)
+			}
+		}
+	}
+	return nil
+}
+
+func validateJSONValue(raw json.RawMessage, schema map[string]any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	switch schema["type"] {
+	case "string":
+		if _, ok := value.(string); !ok {
+			return errors.New("must be a string")
+		}
+	case "integer":
+		number, ok := value.(json.Number)
+		if !ok {
+			return errors.New("must be an integer")
+		}
+		if _, err := number.Int64(); err != nil {
+			return errors.New("must be an integer")
+		}
+	case "number":
+		number, ok := value.(json.Number)
+		if !ok {
+			return errors.New("must be a number")
+		}
+		if _, err := number.Float64(); err != nil {
+			return errors.New("must be a finite number")
+		}
+	case "array":
+		values, ok := value.([]any)
+		if !ok {
+			return errors.New("must be an array")
+		}
+		if minimum, ok := schema["minItems"].(int); ok && len(values) < minimum {
+			return fmt.Errorf("must contain at least %d items", minimum)
+		}
+		if maximum, ok := schema["maxItems"].(int); ok && len(values) > maximum {
+			return fmt.Errorf("must contain at most %d items", maximum)
+		}
+		itemSchema, ok := schema["items"].(map[string]any)
+		if !ok {
+			return errors.New("must have item schema")
+		}
+		for _, item := range values {
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				return err
+			}
+			if err := validateJSONValue(encoded, itemSchema); err != nil {
+				return err
+			}
+		}
+	case "object":
+		if _, ok := value.(map[string]any); !ok {
+			return errors.New("must be an object")
+		}
+	}
+	if enumValues, ok := schema["enum"].([]string); ok {
+		text, ok := value.(string)
+		if !ok {
+			return errors.New("must be a string enum")
+		}
+		matched := false
+		for _, candidate := range enumValues {
+			if text == candidate {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("must be one of %v", enumValues)
+		}
+	}
+	return nil
+}
+
+func decodePoint(data json.RawMessage, name string) (*cuse.Point, error) {
+	var values []int
+	if err := json.Unmarshal(data, &values); err != nil || len(values) != 2 {
+		return nil, fmt.Errorf("mcpserver: %s must contain two integers", name)
+	}
+	return &cuse.Point{X: values[0], Y: values[1]}, nil
+}
+
+func toolSpecByName(name string) (toolSpec, bool) {
+	for _, spec := range toolSpecs {
+		if spec.name == name {
+			return spec, true
+		}
+	}
+	return toolSpec{}, false
+}
+
+func handleTool(callCtx, rootCtx context.Context, executor Executor, spec toolSpec, raw json.RawMessage) (*mcp.CallToolResult, error) {
+	action, err := translateAction(spec.name, raw)
+	if err != nil {
+		return toolError(err), nil
+	}
+	if spec.name == "key" && action.Repeat > 100 {
+		return toolError(errors.New("mcpserver: repeat must not exceed 100")), nil
+	}
+	ctx, cancel := context.WithCancel(callCtx)
+	stop := context.AfterFunc(rootCtx, cancel)
+	defer func() {
+		stop()
+		cancel()
+	}()
+	results := executor.Execute(ctx, []cuse.Action{action})
+	if len(results) != 1 {
+		return toolError(errors.New("mcpserver: executor returned an unexpected result count")), nil
+	}
+	result := results[0]
+	if result.Err != nil {
+		return toolError(result.Err), nil
+	}
+	if len(result.PNG) != 0 {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{Data: result.PNG, MIMEType: "image/png"}}}, nil
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: result.Text}}}, nil
+}
+
+func toolError(err error) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
+}

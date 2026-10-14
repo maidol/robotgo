@@ -1,0 +1,237 @@
+// Copyright (c) 2016-2026 AtomAI, All rights reserved.
+//
+// See the COPYRIGHT file at the top-level directory of this distribution and at
+// https://github.com/go-vgo/robotgo/blob/master/LICENSE
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0>
+//
+// This file may not be copied, modified, or distributed
+// except according to those terms.
+
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+
+	"github.com/go-vgo/robotgo/cuse"
+	"github.com/go-vgo/robotgo/cuse/guard"
+	"github.com/go-vgo/robotgo/cuse/mcpserver"
+	"github.com/go-vgo/robotgo/cuse/rgdriver"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type commandExecutor interface {
+	mcpserver.Executor
+	Close() error
+}
+
+type Dependencies struct {
+	Getenv        func(string) string
+	UserConfigDir func() (string, error)
+	HomeDir       func() (string, error)
+	NewRoot       func() (context.Context, context.CancelFunc)
+	NewDriver     func() (cuse.Driver, error)
+	SelfCheck     func(cuse.Driver) error
+	OpenAudit     func(string) (io.WriteCloser, error)
+	NewGuard      func(guard.Config) (cuse.Gate, error)
+	NewExecutor   func(cuse.Driver, cuse.Gate, cuse.ScaleConfig) (commandExecutor, error)
+	NewServer     func(context.Context, mcpserver.Executor) *mcp.Server
+	RunServer     func(context.Context, *mcp.Server, io.Reader, io.Writer) error
+}
+
+type config struct {
+	maxLongEdge int
+	dryRun      bool
+	stopFile    string
+	auditLog    string
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependencies) int {
+	deps = completeDependencies(deps)
+	cfg, err := parseConfig(args, deps)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+
+	rootCtx, cancel := deps.NewRoot()
+	defer cancel()
+	driver, err := deps.NewDriver()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if err := deps.SelfCheck(driver); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if cfg.dryRun {
+		driver = dryRunDriver{Driver: driver}
+	}
+
+	audit, err := deps.OpenAudit(cfg.auditLog)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	defer audit.Close()
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	gate, err := deps.NewGuard(guard.Config{Token: hex.EncodeToString(token), StopFile: cfg.stopFile, Audit: audit})
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	executor, err := deps.NewExecutor(driver, gate, cuse.ScaleConfig{MaxLongEdge: cfg.maxLongEdge, MaxPixels: 1920 * 1080})
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	server := deps.NewServer(rootCtx, executor)
+	runErr := deps.RunServer(rootCtx, server, stdin, stdout)
+	closeErr := shutdown(cancel, executor.Close)
+	if runErr != nil && !errors.Is(runErr, context.Canceled) {
+		fmt.Fprintln(stderr, runErr)
+		return 1
+	}
+	if closeErr != nil {
+		fmt.Fprintln(stderr, closeErr)
+		return 1
+	}
+	return 0
+}
+
+func completeDependencies(deps Dependencies) Dependencies {
+	if deps.Getenv == nil {
+		deps.Getenv = os.Getenv
+	}
+	if deps.UserConfigDir == nil {
+		deps.UserConfigDir = os.UserConfigDir
+	}
+	if deps.HomeDir == nil {
+		deps.HomeDir = os.UserHomeDir
+	}
+	if deps.NewRoot == nil {
+		deps.NewRoot = func() (context.Context, context.CancelFunc) {
+			return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		}
+	}
+	if deps.NewDriver == nil {
+		deps.NewDriver = func() (cuse.Driver, error) { return rgdriver.New(), nil }
+	}
+	if deps.SelfCheck == nil {
+		deps.SelfCheck = cuse.SelfCheck
+	}
+	if deps.OpenAudit == nil {
+		deps.OpenAudit = openAudit
+	}
+	if deps.NewGuard == nil {
+		deps.NewGuard = func(cfg guard.Config) (cuse.Gate, error) { return guard.New(cfg) }
+	}
+	if deps.NewExecutor == nil {
+		deps.NewExecutor = func(driver cuse.Driver, gate cuse.Gate, cfg cuse.ScaleConfig) (commandExecutor, error) {
+			return cuse.NewExecutor(driver, gate, cfg)
+		}
+	}
+	if deps.NewServer == nil {
+		deps.NewServer = mcpserver.NewServer
+	}
+	if deps.RunServer == nil {
+		deps.RunServer = func(ctx context.Context, server *mcp.Server, _ io.Reader, _ io.Writer) error {
+			return server.Run(ctx, &mcp.StdioTransport{})
+		}
+	}
+	return deps
+}
+
+func parseConfig(args []string, deps Dependencies) (config, error) {
+	cfg := config{maxLongEdge: 1920, stopFile: deps.Getenv("ROBOTGO_MCP_STOP"), auditLog: deps.Getenv("ROBOTGO_MCP_AUDIT")}
+	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.IntVar(&cfg.maxLongEdge, "max-long-edge", cfg.maxLongEdge, "maximum screenshot long edge")
+	flags.BoolVar(&cfg.dryRun, "dry-run", false, "suppress input actions")
+	flags.StringVar(&cfg.stopFile, "stop-file", cfg.stopFile, "emergency stop file")
+	flags.StringVar(&cfg.auditLog, "audit-log", cfg.auditLog, "append-only audit log")
+	if err := flags.Parse(args); err != nil {
+		return config{}, fmt.Errorf("robotgo-mcp: %w", err)
+	}
+	if cfg.maxLongEdge <= 0 || cfg.maxLongEdge > 2576 {
+		return config{}, fmt.Errorf("robotgo-mcp: max-long-edge must be between 1 and 2576")
+	}
+	if cfg.stopFile == "" || cfg.auditLog == "" {
+		stateDir, err := stateDirectory(deps)
+		if err != nil {
+			return config{}, err
+		}
+		if cfg.stopFile == "" {
+			cfg.stopFile = filepath.Join(stateDir, "STOP")
+		}
+		if cfg.auditLog == "" {
+			cfg.auditLog = filepath.Join(stateDir, "actions.jsonl")
+		}
+	}
+	return cfg, nil
+}
+
+func stateDirectory(deps Dependencies) (string, error) {
+	if runtime.GOOS == "windows" {
+		base, err := deps.UserConfigDir()
+		if err != nil {
+			return "", fmt.Errorf("robotgo-mcp: user config directory: %w", err)
+		}
+		return filepath.Join(base, "robotgo-mcp"), nil
+	}
+	if stateHome := deps.Getenv("XDG_STATE_HOME"); stateHome != "" {
+		return filepath.Join(stateHome, "robotgo-mcp"), nil
+	}
+	home, err := deps.HomeDir()
+	if err != nil {
+		return "", fmt.Errorf("robotgo-mcp: home directory: %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "robotgo-mcp"), nil
+}
+
+func openAudit(path string) (io.WriteCloser, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("robotgo-mcp: create audit directory: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("robotgo-mcp: open audit log: %w", err)
+	}
+	return file, nil
+}
+
+func shutdown(cancel context.CancelFunc, closeExecutor func() error) error {
+	cancel()
+	return closeExecutor()
+}
+
+type dryRunDriver struct{ cuse.Driver }
+
+func (dryRunDriver) Move(int, int) error            { return nil }
+func (dryRunDriver) Click(string, bool) error       { return nil }
+func (dryRunDriver) Toggle(string, bool) error      { return nil }
+func (dryRunDriver) KeyToggle(string, bool) error   { return nil }
+func (dryRunDriver) KeyTap(string, ...string) error { return nil }
+func (dryRunDriver) Type(string) error              { return nil }
+func (dryRunDriver) Scroll(int, string) error       { return nil }
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, Dependencies{}))
+}

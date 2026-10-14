@@ -44,6 +44,7 @@ I build [Codg](https://github.com/vcaesar/codg) now, Easy code and work AI agent
 - [Examples](#examples)
 - [Type Conversion and keys](https://github.com/go-vgo/robotgo/blob/master/docs/keys.md)
 - [Cross-Compiling](https://github.com/go-vgo/robotgo/blob/master/docs/install.md#crosscompiling)
+- [Computer Use MCP](#computer-use-mcp)
 - [Authors](#authors)
 - [Plans](#plans)
 - [License](#license)
@@ -657,6 +658,26 @@ func main() {
   fmt.Println("title@@@ ", title)
 }
 ```
+
+## Computer Use MCP
+
+`robotgo-mcp` exposes RobotGo's computer-use actions as 17 MCP tools over **stdio only**. Build it with the pure-Go backend. On Linux with X11, set `CGO_ENABLED=0` and use `-tags "purego,x11"`:
+
+```sh
+mkdir -p ~/bin
+CGO_ENABLED=0 go build -tags purego -o ~/bin/robotgo-mcp ./cmd/robotgo-mcp
+claude mcp add robotgo-dry -- ~/bin/robotgo-mcp --dry-run
+claude mcp add robotgo -- ~/bin/robotgo-mcp --max-long-edge 1920
+stop_file="${ROBOTGO_MCP_STOP:-${XDG_STATE_HOME:-$HOME/.local/state}/robotgo-mcp/STOP}"
+mkdir -p "$(dirname "$stop_file")"
+touch "$stop_file"  # emergency stop; remove the file to resume
+```
+
+`--dry-run` still performs startup self-checks, screenshots, and cursor reads, but suppresses mouse and keyboard input. Actions are still audited. The default audit log is `$XDG_STATE_HOME/robotgo-mcp/actions.jsonl`, or `~/.local/state/robotgo-mcp/actions.jsonl` when `XDG_STATE_HOME` is unset; Windows uses the user config directory's `robotgo-mcp/actions.jsonl`. The default stop file is `STOP` in that same directory.
+
+Override paths with `--stop-file PATH` or `--audit-log PATH`, or set `ROBOTGO_MCP_STOP` and `ROBOTGO_MCP_AUDIT`. Command-line flags take precedence over environment variables. Audit records are appended; the `type` tool's text payload is not recorded. The audit directory is created with mode `0700` and the log file with mode `0600` on systems that support Unix permissions.
+
+This release supports stdio only. Remote Windows operation is planned for a later stage (M5); it is not available yet.
 
 ## Authors
 

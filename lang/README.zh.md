@@ -41,6 +41,7 @@ RobotGo 支持 Mac、Windows 和 Linux；并且支持 arm64 与 x86-amd64 架构
 - [示例](#examples)
 - [类型转换与按键](https://github.com/go-vgo/robotgo/blob/master/docs/keys.md)
 - [交叉编译](https://github.com/go-vgo/robotgo/blob/master/docs/install.md#crosscompiling)
+- [Computer Use MCP](#computer-use-mcp)
 - [作者](#authors)
 - [计划](#plans)
 - [许可证](#license)
@@ -648,6 +649,26 @@ func main() {
   fmt.Println("title@@@ ", title)
 }
 ```
+
+## Computer Use MCP
+
+`robotgo-mcp` 通过 **仅限 stdio** 的 MCP 服务暴露 RobotGo 的 17 个计算机操作工具。使用纯 Go 后端构建。Linux 使用 X11 时，设置 `CGO_ENABLED=0` 并使用 `-tags "purego,x11"`：
+
+```sh
+mkdir -p ~/bin
+CGO_ENABLED=0 go build -tags purego -o ~/bin/robotgo-mcp ./cmd/robotgo-mcp
+claude mcp add robotgo-dry -- ~/bin/robotgo-mcp --dry-run
+claude mcp add robotgo -- ~/bin/robotgo-mcp --max-long-edge 1920
+stop_file="${ROBOTGO_MCP_STOP:-${XDG_STATE_HOME:-$HOME/.local/state}/robotgo-mcp/STOP}"
+mkdir -p "$(dirname "$stop_file")"
+touch "$stop_file"  # 紧急停止；删除该文件即可恢复
+```
+
+`--dry-run` 仍会执行启动自检、截图和光标读取，但不会注入鼠标或键盘输入；动作仍会写入审计日志。默认日志路径为 `$XDG_STATE_HOME/robotgo-mcp/actions.jsonl`；未设置 `XDG_STATE_HOME` 时使用 `~/.local/state/robotgo-mcp/actions.jsonl`。Windows 使用用户配置目录下的 `robotgo-mcp/actions.jsonl`。默认停止文件为同一目录中的 `STOP`。
+
+可用 `--stop-file PATH`、`--audit-log PATH` 覆盖路径，或设置 `ROBOTGO_MCP_STOP`、`ROBOTGO_MCP_AUDIT` 环境变量；命令行参数优先于环境变量。审计记录以追加方式写入；`type` 工具的文本内容不会写入审计日志。支持 Unix 权限的系统上，审计目录权限为 `0700`，日志文件权限为 `0600`。
+
+此版本仅支持 stdio。远程 Windows 操作计划在后续 M5 阶段实现，目前尚不可用。
 
 ## Authors
 
