@@ -118,36 +118,30 @@ func CaptureImg(args ...int) (image.Image, error) {
 	}
 	defer win.DeleteDC(hDC)
 
-	hBmp := win.CreateCompatibleBitmap(hScreen, int32(w), int32(h))
-	if hBmp == 0 {
-		return nil, fmt.Errorf("robotgo: CreateCompatibleBitmap failed")
+	// Let GDI own the pixel memory: GetDIBits into a freshly allocated,
+	// untouched Go heap buffer returned 0 on a real Windows desktop.
+	bih := win.BITMAPINFOHEADER{
+		BiSize:        uint32(unsafe.Sizeof(win.BITMAPINFOHEADER{})),
+		BiWidth:       int32(w),
+		BiHeight:      -int32(h), // negative = top-down rows
+		BiPlanes:      1,
+		BiBitCount:    32,
+		BiCompression: win.BI_RGB,
+	}
+	var bits unsafe.Pointer
+	hBmp := win.CreateDIBSection(hDC, &bih, win.DIB_RGB_COLORS, &bits, 0, 0)
+	if hBmp == 0 || bits == nil {
+		return nil, fmt.Errorf("robotgo: CreateDIBSection failed")
 	}
 	defer win.DeleteObject(win.HGDIOBJ(hBmp))
 
 	old := win.SelectObject(hDC, win.HGDIOBJ(hBmp))
+	defer win.SelectObject(hDC, old)
 	if !win.BitBlt(hDC, 0, 0, int32(w), int32(h), hScreen, int32(x), int32(y), win.SRCCOPY) {
-		win.SelectObject(hDC, old)
 		return nil, fmt.Errorf("robotgo: BitBlt failed")
 	}
-	// GetDIBits requires the bitmap not be selected into a DC.
-	win.SelectObject(hDC, old)
-
-	bi := win.BITMAPINFO{
-		BmiHeader: win.BITMAPINFOHEADER{
-			BiSize:        uint32(unsafe.Sizeof(win.BITMAPINFOHEADER{})),
-			BiWidth:       int32(w),
-			BiHeight:      -int32(h), // negative = top-down rows
-			BiPlanes:      1,
-			BiBitCount:    32,
-			BiCompression: win.BI_RGB,
-		},
-	}
-
-	buf := make([]byte, w*h*4)
-	ret := win.GetDIBits(hDC, hBmp, 0, uint32(h), &buf[0], &bi, win.DIB_RGB_COLORS)
-	if ret == 0 {
-		return nil, fmt.Errorf("robotgo: GetDIBits failed")
-	}
+	win.GdiFlush()
+	buf := unsafe.Slice((*byte)(bits), w*h*4)
 
 	// GDI 32bpp DIBs are stored as B, G, R, X bytes; convert to RGBA.
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
