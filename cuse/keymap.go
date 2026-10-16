@@ -25,6 +25,10 @@ var (
 
 var keyNames = buildKeyNames()
 
+// lowerKeyNames lets MapKey accept any letter case, such as "f4" or "home",
+// which models send more often than the xdotool spelling.
+var lowerKeyNames = buildLowerKeyNames(keyNames)
+
 var modifierNames = map[string]string{
 	"ctrl": "ctrl", "Ctrl": "ctrl", "Control": "ctrl", "control": "ctrl",
 	"shift": "shift", "Shift": "shift",
@@ -75,13 +79,24 @@ func buildKeyNames() map[string]string {
 	return keys
 }
 
-// MapKey maps an explicit xdotool-style key name to the backend key name.
-func MapKey(name string) (string, error) {
-	key, ok := keyNames[name]
-	if !ok {
-		return "", fmt.Errorf("%w: %q", errUnknownKey, name)
+func buildLowerKeyNames(keys map[string]string) map[string]string {
+	lower := make(map[string]string, len(keys))
+	for input, output := range keys {
+		lower[strings.ToLower(input)] = output
 	}
-	return key, nil
+	return lower
+}
+
+// MapKey maps an xdotool-style key name, in any letter case, to the backend
+// key name.
+func MapKey(name string) (string, error) {
+	if key, ok := keyNames[name]; ok {
+		return key, nil
+	}
+	if key, ok := lowerKeyNames[strings.ToLower(name)]; ok {
+		return key, nil
+	}
+	return "", fmt.Errorf("%w: %q", errUnknownKey, name)
 }
 
 // ParseChord maps a key chord into a key and its modifiers.
