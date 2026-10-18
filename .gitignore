@@ -104,3 +104,6 @@ examples/bitmap/bitmapTobytes/out.jpg
 
 # go test -coverprofile output
 coverage.out
+
+/temp
+.vscode
