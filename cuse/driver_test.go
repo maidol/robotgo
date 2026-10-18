@@ -25,17 +25,18 @@ type driverCall struct {
 }
 
 type fakeDriver struct {
-	calls      []driverCall
-	screenW    int
-	screenH    int
-	scale      float64
-	locationX  int
-	locationY  int
-	captureImg image.Image
-	errByCall  map[string]error
-	moveErrAt  int
-	moveCalls  int
-	afterCall  func(driverCall)
+	calls           []driverCall
+	screenW         int
+	screenH         int
+	scale           float64
+	locationX       int
+	locationY       int
+	captureImg      image.Image
+	errByCall       map[string]error
+	moveErrAt       int
+	moveCalls       int
+	foregroundTitle string
+	afterCall       func(driverCall)
 }
 
 func newFakeDriver() *fakeDriver {
@@ -126,6 +127,11 @@ func (d *fakeDriver) Type(text string) error {
 
 func (d *fakeDriver) Scroll(amount int, direction string) error {
 	return d.record(driverCall{name: "scroll", amount: amount, direction: direction})
+}
+
+func (d *fakeDriver) ForegroundTitle() string {
+	_ = d.record(driverCall{name: "foreground_title"})
+	return d.foregroundTitle
 }
 
 type fakeGate struct {

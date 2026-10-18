@@ -40,6 +40,7 @@ func (*startupTestDriver) KeyToggle(string, bool) error                { return 
 func (*startupTestDriver) KeyTap(string, ...string) error              { return nil }
 func (*startupTestDriver) Type(string) error                           { return nil }
 func (*startupTestDriver) Scroll(int, string) error                    { return nil }
+func (*startupTestDriver) ForegroundTitle() string                     { return "" }
 
 type readObserved struct {
 	reads int
@@ -79,7 +80,7 @@ func TestRunSelfCheckFailureDoesNotReadStdinOrCreateExecutor(t *testing.T) {
 	reader := &readObserved{}
 	executorCalls := 0
 	deps := startupTestDeps(func(cuse.Driver) error { return errors.New("self-check failed") })
-	deps.NewExecutor = func(cuse.Driver, cuse.Gate, cuse.ScaleConfig) (commandExecutor, error) {
+	deps.NewExecutor = func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string) (commandExecutor, error) {
 		executorCalls++
 		return nil, errors.New("unexpected executor construction")
 	}

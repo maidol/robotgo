@@ -677,6 +677,22 @@ touch "$stop_file"  # emergency stop; remove the file to resume
 
 Override paths with `--stop-file PATH` or `--audit-log PATH`, or set `ROBOTGO_MCP_STOP` and `ROBOTGO_MCP_AUDIT`. Command-line flags take precedence over environment variables. Audit records are appended; the `type` tool's text payload is not recorded. The audit directory is created with mode `0700` and the log file with mode `0600` on systems that support Unix permissions.
 
+### Protected Windows Guard
+
+By default, `robotgo-mcp` protects against accidental keystrokes into windows hosting developer or administrative sessions. Each time `key`, `type`, or `hold_key` is about to execute, the server checks the title of the currently focused foreground window. If the title contains any protected substring (case-insensitive substring match), the keyboard action is refused, preventing automated keystrokes from closing developer tools or injecting unintended commands:
+
+- **Default protected window list**: `Visual Studio Code`, `PowerShell`, `Command Prompt`, `命令提示符`, `cmd.exe`, `Windows Terminal`, `Remote Desktop`, `远程桌面连接`, `PuTTY`, `MobaXterm`.
+- **Customizing the list**: Use `--protected-windows` with a comma-separated list of substrings to override the default list:
+  ```sh
+  robotgo-mcp --protected-windows "Visual Studio Code,PowerShell,MyApp"
+  ```
+- **Disabling the guard**: Pass an empty value `--protected-windows=` to disable the guard. When disabled, a warning is printed to stderr at startup.
+- **When an action is refused**: The model receives a refusal error naming the matched entry (without exposing the full window title) and instructing it to focus the target window first:
+  ```text
+  cuse: keyboard input refused: the focused window is protected (matched "Visual Studio Code"); click the target window first, then retry
+  ```
+Non-keyboard actions (`left_click`, `mouse_move`, `scroll`, etc.) are never blocked, allowing the agent to click target application windows to bring them into focus before typing. If the platform cannot determine the window title (empty string), the action is allowed and an audit record with `focus: unknown` is recorded.
+
 ### HTTP mode (remote)
 
 HTTP mode listens on loopback only. `--transport` defaults to `stdio`; use `--transport http` to enable HTTP. `--addr` overrides `ROBOTGO_MCP_ADDR`, which defaults to `127.0.0.1:7788`. Non-loopback addresses are rejected. `ROBOTGO_MCP_TOKEN` must be set to at least 32 bytes in the server process environment; there is no token command-line flag, and the token is not logged.

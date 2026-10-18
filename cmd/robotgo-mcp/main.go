@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/go-vgo/robotgo/cuse"
@@ -49,7 +50,7 @@ type Dependencies struct {
 	SelfCheck      func(cuse.Driver) error
 	OpenAudit      func(string) (io.WriteCloser, error)
 	NewGuard       func(guard.Config) (cuse.Gate, error)
-	NewExecutor    func(cuse.Driver, cuse.Gate, cuse.ScaleConfig) (commandExecutor, error)
+	NewExecutor    func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string) (commandExecutor, error)
 	NewServer      func(context.Context, mcpserver.Executor) *mcp.Server
 	RunServer      func(context.Context, *mcp.Server, io.Reader, io.Writer) error
 	ListenLoopback func(string) (net.Listener, error)
@@ -59,13 +60,15 @@ type Dependencies struct {
 var defaultListenLoopback = guard.ListenLoopback
 
 type config struct {
-	transport   string
-	addr        string
-	token       string
-	maxLongEdge int
-	dryRun      bool
-	stopFile    string
-	auditLog    string
+	transport        string
+	addr             string
+	token            string
+	maxLongEdge      int
+	dryRun           bool
+	stopFile         string
+	auditLog         string
+	protectedWindows []string
+	protectedDisable bool
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependencies) int {
@@ -97,6 +100,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		return 1
 	}
 	defer audit.Close()
+	if cfg.protectedDisable {
+		fmt.Fprintln(stderr, "robotgo-mcp: warning: protected window guard disabled (--protected-windows is empty)")
+	}
 	token := cfg.token
 	if cfg.transport == "stdio" {
 		randomToken := make([]byte, 32)
@@ -111,7 +117,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	executor, err := deps.NewExecutor(driver, gate, cuse.ScaleConfig{MaxLongEdge: cfg.maxLongEdge, MaxPixels: 1920 * 1080})
+	executor, err := deps.NewExecutor(driver, gate, cuse.ScaleConfig{MaxLongEdge: cfg.maxLongEdge, MaxPixels: 1920 * 1080}, cfg.protectedWindows)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -183,8 +189,8 @@ func completeDependencies(deps Dependencies) Dependencies {
 		deps.NewGuard = func(cfg guard.Config) (cuse.Gate, error) { return guard.New(cfg) }
 	}
 	if deps.NewExecutor == nil {
-		deps.NewExecutor = func(driver cuse.Driver, gate cuse.Gate, cfg cuse.ScaleConfig) (commandExecutor, error) {
-			return cuse.NewExecutor(driver, gate, cfg)
+		deps.NewExecutor = func(driver cuse.Driver, gate cuse.Gate, cfg cuse.ScaleConfig, protectedWindows []string) (commandExecutor, error) {
+			return cuse.NewExecutor(driver, gate, cfg, cuse.WithProtectedWindows(protectedWindows))
 		}
 	}
 	if deps.NewServer == nil {
@@ -208,12 +214,14 @@ func completeDependencies(deps Dependencies) Dependencies {
 
 func parseConfig(args []string, deps Dependencies) (config, error) {
 	cfg := config{
-		transport:   "stdio",
-		addr:        cmp.Or(deps.Getenv("ROBOTGO_MCP_ADDR"), "127.0.0.1:7788"),
-		maxLongEdge: 1920,
-		stopFile:    deps.Getenv("ROBOTGO_MCP_STOP"),
-		auditLog:    deps.Getenv("ROBOTGO_MCP_AUDIT"),
+		transport:        "stdio",
+		addr:             cmp.Or(deps.Getenv("ROBOTGO_MCP_ADDR"), "127.0.0.1:7788"),
+		maxLongEdge:      1920,
+		stopFile:         deps.Getenv("ROBOTGO_MCP_STOP"),
+		auditLog:         deps.Getenv("ROBOTGO_MCP_AUDIT"),
+		protectedWindows: append([]string(nil), cuse.DefaultProtectedWindows...),
 	}
+	var protectedWindowsFlag string
 	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&cfg.transport, "transport", cfg.transport, "MCP transport: stdio or http")
@@ -222,9 +230,35 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	flags.BoolVar(&cfg.dryRun, "dry-run", false, "suppress input actions")
 	flags.StringVar(&cfg.stopFile, "stop-file", cfg.stopFile, "emergency stop file")
 	flags.StringVar(&cfg.auditLog, "audit-log", cfg.auditLog, "append-only audit log")
+	flags.StringVar(&protectedWindowsFlag, "protected-windows", "", "comma-separated window title substrings to block keyboard input (empty to disable)")
 	if err := flags.Parse(args); err != nil {
 		return config{}, fmt.Errorf("robotgo-mcp: %w", err)
 	}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "protected-windows" {
+			raw := strings.TrimSpace(protectedWindowsFlag)
+			if raw == "" {
+				cfg.protectedWindows = []string{}
+				cfg.protectedDisable = true
+			} else {
+				parts := strings.Split(protectedWindowsFlag, ",")
+				var cleaned []string
+				for _, part := range parts {
+					trimmed := strings.TrimSpace(part)
+					if trimmed != "" {
+						cleaned = append(cleaned, trimmed)
+					}
+				}
+				if len(cleaned) == 0 {
+					cfg.protectedWindows = []string{}
+					cfg.protectedDisable = true
+				} else {
+					cfg.protectedWindows = cleaned
+					cfg.protectedDisable = false
+				}
+			}
+		}
+	})
 	if cfg.transport != "stdio" && cfg.transport != "http" {
 		return config{}, fmt.Errorf("robotgo-mcp: unsupported transport %q", cfg.transport)
 	}

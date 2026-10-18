@@ -59,6 +59,7 @@ func (d *testDriver) KeyTap(string, ...string) error {
 }
 func (d *testDriver) Type(string) error        { d.inputCalls++; return nil }
 func (d *testDriver) Scroll(int, string) error { d.inputCalls++; return nil }
+func (d *testDriver) ForegroundTitle() string  { return "" }
 
 type testGate struct {
 	stopped   bool

@@ -29,6 +29,21 @@ type Driver interface {
 	KeyTap(key string, mods ...string) error
 	Type(text string) error
 	Scroll(amount int, direction string) error
+	ForegroundTitle() string
+}
+
+// DefaultProtectedWindows lists window title substrings that block keyboard actions.
+var DefaultProtectedWindows = []string{
+	"Visual Studio Code",
+	"PowerShell",
+	"Command Prompt",
+	"命令提示符",
+	"cmd.exe",
+	"Windows Terminal",
+	"Remote Desktop",
+	"远程桌面连接",
+	"PuTTY",
+	"MobaXterm",
 }
 
 // Gate centralizes the stop and audit checks used before each action.

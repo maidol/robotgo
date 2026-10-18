@@ -5,6 +5,7 @@
 
 ### Fixed
 
+- [SECURITY] robotgo-mcp: add protected windows guard (`--protected-windows`). Keyboard actions (`key`, `type`, `hold_key`) are refused when the focused foreground window matches protected developer/terminal titles (e.g. `Visual Studio Code`, `PowerShell`, `Command Prompt`, `Windows Terminal`, `Remote Desktop`, `PuTTY`, `MobaXterm`). Non-keyboard actions like clicks remain allowed so targets can be focused first. Disabled with `--protected-windows=`.
 - [FIX] libei backend: `Move`/`MoveSmooth` were no-ops and `Location` always returned (0, 0) under `-tags libei` (#783). The RemoteDesktop session now links a ScreenCast monitor stream so `NotifyPointerMotionAbsolute` works, `Move` falls back to relative motion when no stream is available, `MoveSmooth` targets an absolute position, `Location` reports the last injected position, and `GetScreenSize`/`GetScreenRect` return the stream geometry. Added `libei.LinkScreenCast` to opt out of the stream.
 - [FIX] libei backend: `Location` is now a pure query — it no longer opens a RemoteDesktop session (polling it re-prompted the consent dialog whenever the session was denied or closed) and keeps reporting the last injected position after the portal closes the session (#783).
 - [FIX] Cgo Linux: `num_equal` used `XK_equal` (main-row `=`) instead of `XK_KP_Equal`; `right_shift` is accepted as a modifier name by the Cgo and every pure-Go backend.

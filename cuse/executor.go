@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,16 +32,32 @@ var errExecutorClosed = errors.New("cuse: executor is closed")
 
 // Executor translates computer-use actions into Driver calls.
 type Executor struct {
-	mu          sync.Mutex
-	driver      Driver
-	gate        Gate
-	scaler      *Scaler
-	heldButtons map[string]struct{}
-	closed      bool
+	mu               sync.Mutex
+	driver           Driver
+	gate             Gate
+	scaler           *Scaler
+	heldButtons      map[string]struct{}
+	protectedWindows []string
+	closed           bool
+}
+
+// Option configures optional Executor behavior.
+type Option func(*Executor)
+
+// WithProtectedWindows configures the window title substrings that block keyboard actions.
+// If windows is empty (non-nil empty slice), the protected window guard is disabled.
+func WithProtectedWindows(windows []string) Option {
+	return func(e *Executor) {
+		if windows == nil {
+			e.protectedWindows = append([]string(nil), DefaultProtectedWindows...)
+			return
+		}
+		e.protectedWindows = append([]string(nil), windows...)
+	}
 }
 
 // NewExecutor constructs an executor with a mandatory safety gate.
-func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig) (*Executor, error) {
+func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig, opts ...Option) (*Executor, error) {
 	if driver == nil || gate == nil {
 		return nil, errors.New("cuse: driver and gate are required")
 	}
@@ -49,12 +66,19 @@ func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{
-		driver:      driver,
-		gate:        gate,
-		scaler:      scaler,
-		heldButtons: make(map[string]struct{}),
-	}, nil
+	e := &Executor{
+		driver:           driver,
+		gate:             gate,
+		scaler:           scaler,
+		heldButtons:      make(map[string]struct{}),
+		protectedWindows: append([]string(nil), DefaultProtectedWindows...),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(e)
+		}
+	}
+	return e, nil
 }
 
 // Execute executes each action in order and returns one result per action.
@@ -84,8 +108,22 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 	if e.gate.Stopped() {
 		return failure(errors.New("cuse: execution stopped by gate"))
 	}
+	var matchedItem string
+	if isKeyboardAction(action.Name) && len(e.protectedWindows) > 0 {
+		title := e.driver.ForegroundTitle()
+		if title == "" {
+			fields["focus"] = "unknown"
+		} else if matched, protected := e.isProtectedTitle(title); protected {
+			fields["refused"] = "protected_window"
+			fields["matched"] = matched
+			matchedItem = matched
+		}
+	}
 	if err := e.gate.Record("action", fields); err != nil {
 		return failure(fmt.Errorf("cuse: audit action: %w", err))
+	}
+	if matchedItem != "" {
+		return failure(fmt.Errorf("cuse: keyboard input refused: the focused window is protected (matched %q); click the target window first, then retry", matchedItem))
 	}
 	x, y := e.driver.Location()
 	if x == 0 && y == 0 {
@@ -397,6 +435,27 @@ func failure(err error) Result {
 		return Result{Text: "OK"}
 	}
 	return Result{Text: err.Error(), Err: err}
+}
+
+func isKeyboardAction(name string) bool {
+	return name == "key" || name == "type" || name == "hold_key"
+}
+
+func (e *Executor) isProtectedTitle(title string) (string, bool) {
+	if len(e.protectedWindows) == 0 {
+		return "", false
+	}
+	lower := strings.ToLower(title)
+	for _, item := range e.protectedWindows {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(lower, strings.ToLower(trimmed)) {
+			return trimmed, true
+		}
+	}
+	return "", false
 }
 
 func waitContext(ctx context.Context, duration time.Duration) error {

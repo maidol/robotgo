@@ -34,6 +34,7 @@ type backend struct {
 	keyTap        func(string, ...any) error
 	typeStr       func(string, ...int) error
 	scrollDir     func(int, ...any) error
+	getTitle      func(...int) string
 	checkAccess   func(bool) bool
 }
 
@@ -55,6 +56,7 @@ func New() *Driver {
 		keyTap:        robotgo.KeyTap,
 		typeStr:       robotgo.TypeStr,
 		scrollDir:     robotgo.ScrollDir,
+		getTitle:      robotgo.GetTitle,
 		checkAccess:   robotgo.CheckAccess,
 	})
 }
@@ -117,4 +119,11 @@ func (d *Driver) Type(text string) error { return d.b.typeStr(text) }
 
 func (d *Driver) Scroll(amount int, direction string) error {
 	return d.b.scrollDir(amount, direction)
+}
+
+func (d *Driver) ForegroundTitle() string {
+	if d.b.getTitle != nil {
+		return d.b.getTitle()
+	}
+	return ""
 }

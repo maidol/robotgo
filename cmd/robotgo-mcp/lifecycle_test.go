@@ -81,6 +81,7 @@ func (d *lifecycleDriver) KeyToggle(string, bool) error   { d.recordInput(); ret
 func (d *lifecycleDriver) KeyTap(string, ...string) error { d.recordInput(); return nil }
 func (d *lifecycleDriver) Type(string) error              { d.recordInput(); return nil }
 func (d *lifecycleDriver) Scroll(int, string) error       { d.recordInput(); return nil }
+func (d *lifecycleDriver) ForegroundTitle() string        { return "" }
 func (d *lifecycleDriver) recordInput() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
