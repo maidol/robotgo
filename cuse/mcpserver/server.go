@@ -33,5 +33,12 @@ func NewServer(ctx context.Context, executor Executor) *mcp.Server {
 			return handleTool(callCtx, ctx, executor, toolSpec, request.Params.Arguments)
 		})
 	}
+	server.AddTool(&mcp.Tool{
+		Name:        "batch",
+		Description: "Execute a sequence of computer-use actions in order. Use when a sequence is determined and intermediate screenshots are not required.",
+		InputSchema: batchSchema(),
+	}, func(callCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return handleBatch(callCtx, ctx, executor, request.Params.Arguments)
+	})
 	return server
 }

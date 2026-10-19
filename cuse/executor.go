@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -38,11 +39,26 @@ type Executor struct {
 	scaler           *Scaler
 	heldButtons      map[string]struct{}
 	protectedWindows []string
+	pasteThreshold   int
 	closed           bool
 }
 
+// DefaultPasteThreshold is the rune count above which type pastes instead of typing.
+const DefaultPasteThreshold = 20
+
+// pasteSettle is how long the pasted text stays on the clipboard before it is restored.
+const pasteSettle = 150 * time.Millisecond
+
 // Option configures optional Executor behavior.
 type Option func(*Executor)
+
+// WithPasteThreshold sets the rune count above which type pastes the text.
+// Zero disables pasting; every type action is typed key by key.
+func WithPasteThreshold(threshold int) Option {
+	return func(e *Executor) {
+		e.pasteThreshold = threshold
+	}
+}
 
 // WithProtectedWindows configures the window title substrings that block keyboard actions.
 // If windows is empty (non-nil empty slice), the protected window guard is disabled.
@@ -72,6 +88,7 @@ func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig, opts ...Option) (*Ex
 		scaler:           scaler,
 		heldButtons:      make(map[string]struct{}),
 		protectedWindows: append([]string(nil), DefaultProtectedWindows...),
+		pasteThreshold:   DefaultPasteThreshold,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -105,6 +122,12 @@ func (e *Executor) Execute(ctx context.Context, actions []Action) []Result {
 
 func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 	fields := auditFields(action)
+	if action.Name == "type" {
+		fields["mode"] = "type"
+		if e.usesPaste(action.Text) {
+			fields["mode"] = "paste"
+		}
+	}
 	if e.gate.Stopped() {
 		return failure(errors.New("cuse: execution stopped by gate"))
 	}
@@ -323,6 +346,9 @@ func (e *Executor) runAction(ctx context.Context, action Action) (Result, error)
 			return e.driver.Scroll(action.Amount, action.Direction)
 		})
 	case "type":
+		if e.usesPaste(action.Text) {
+			return Result{}, e.pasteText(action.Text)
+		}
 		return Result{}, e.driver.Type(action.Text)
 	case "key":
 		key, mods, err := ParseChord(action.Key)
@@ -456,6 +482,34 @@ func (e *Executor) isProtectedTitle(title string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func (e *Executor) usesPaste(text string) bool {
+	return e.pasteThreshold > 0 && utf8.RuneCountInString(text) > e.pasteThreshold
+}
+
+// pasteText puts text on the clipboard, sends the paste chord and restores the
+// previous clipboard text. It never falls back to typing: a failed paste may
+// already have inserted the text, and typing it again would duplicate it.
+func (e *Executor) pasteText(text string) error {
+	old, readErr := e.driver.ReadClipboard()
+	if err := e.driver.WriteClipboard(text); err != nil {
+		return fmt.Errorf("cuse: paste: write clipboard: %w", err)
+	}
+	pasteErr := e.driver.PasteKeys()
+	if pasteErr == nil {
+		time.Sleep(pasteSettle)
+	}
+	restored := readErr == nil && e.driver.WriteClipboard(old) == nil
+	if !restored {
+		// The text is already sent; an audit failure here must not report the
+		// action as failed, or the model would type it a second time.
+		_ = e.gate.Record("clipboard", map[string]any{"name": "type", "clipboard": "not restored"})
+	}
+	if pasteErr != nil {
+		return fmt.Errorf("cuse: paste: send paste keys: %w", pasteErr)
+	}
+	return nil
 }
 
 func waitContext(ctx context.Context, duration time.Duration) error {

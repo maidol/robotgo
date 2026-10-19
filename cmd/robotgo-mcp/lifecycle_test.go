@@ -80,6 +80,9 @@ func (d *lifecycleDriver) Toggle(button string, down bool) error {
 func (d *lifecycleDriver) KeyToggle(string, bool) error   { d.recordInput(); return nil }
 func (d *lifecycleDriver) KeyTap(string, ...string) error { d.recordInput(); return nil }
 func (d *lifecycleDriver) Type(string) error              { d.recordInput(); return nil }
+func (d *lifecycleDriver) ReadClipboard() (string, error) { return "", nil }
+func (d *lifecycleDriver) WriteClipboard(string) error    { d.recordInput(); return nil }
+func (d *lifecycleDriver) PasteKeys() error               { d.recordInput(); return nil }
 func (d *lifecycleDriver) Scroll(int, string) error       { d.recordInput(); return nil }
 func (d *lifecycleDriver) ForegroundTitle() string        { return "" }
 func (d *lifecycleDriver) recordInput() {

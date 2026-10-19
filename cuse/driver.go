@@ -28,6 +28,9 @@ type Driver interface {
 	KeyToggle(key string, down bool) error
 	KeyTap(key string, mods ...string) error
 	Type(text string) error
+	ReadClipboard() (string, error)
+	WriteClipboard(text string) error
+	PasteKeys() error
 	Scroll(amount int, direction string) error
 	ForegroundTitle() string
 }

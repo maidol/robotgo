@@ -25,7 +25,7 @@ import (
 var wantToolNames = []string{
 	"screenshot", "zoom", "left_click", "right_click", "middle_click", "double_click", "triple_click",
 	"left_click_drag", "mouse_move", "left_mouse_down", "left_mouse_up", "cursor_position", "scroll",
-	"type", "key", "hold_key", "wait",
+	"type", "key", "hold_key", "wait", "batch",
 }
 
 type testDriver struct {
@@ -57,9 +57,12 @@ func (d *testDriver) KeyTap(string, ...string) error {
 	d.keyTaps++
 	return nil
 }
-func (d *testDriver) Type(string) error        { d.inputCalls++; return nil }
-func (d *testDriver) Scroll(int, string) error { d.inputCalls++; return nil }
-func (d *testDriver) ForegroundTitle() string  { return "" }
+func (d *testDriver) Type(string) error              { d.inputCalls++; return nil }
+func (d *testDriver) ReadClipboard() (string, error) { return "", nil }
+func (d *testDriver) WriteClipboard(string) error    { d.inputCalls++; return nil }
+func (d *testDriver) PasteKeys() error               { d.inputCalls++; return nil }
+func (d *testDriver) Scroll(int, string) error       { d.inputCalls++; return nil }
+func (d *testDriver) ForegroundTitle() string        { return "" }
 
 type testGate struct {
 	stopped   bool

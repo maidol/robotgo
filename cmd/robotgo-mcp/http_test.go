@@ -345,7 +345,7 @@ func TestHTTPInitializeListAndCall(t *testing.T) {
 	for _, tool := range tools.Tools {
 		got = append(got, tool.Name)
 	}
-	want := []string{"screenshot", "zoom", "left_click", "right_click", "middle_click", "double_click", "triple_click", "left_click_drag", "mouse_move", "left_mouse_down", "left_mouse_up", "cursor_position", "scroll", "type", "key", "hold_key", "wait"}
+	want := []string{"screenshot", "zoom", "left_click", "right_click", "middle_click", "double_click", "triple_click", "left_click_drag", "mouse_move", "left_mouse_down", "left_mouse_up", "cursor_position", "scroll", "type", "key", "hold_key", "wait", "batch"}
 	slices.Sort(got)
 	slices.Sort(want)
 	if len(got) != len(want) || !slices.Equal(got, want) {

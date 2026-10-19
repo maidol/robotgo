@@ -677,6 +677,38 @@ touch "$stop_file"  # emergency stop; remove the file to resume
 
 Override paths with `--stop-file PATH` or `--audit-log PATH`, or set `ROBOTGO_MCP_STOP` and `ROBOTGO_MCP_AUDIT`. Command-line flags take precedence over environment variables. Audit records are appended; the `type` tool's text payload is not recorded. The audit directory is created with mode `0700` and the log file with mode `0600` on systems that support Unix permissions.
 
+### Batch Actions
+
+`robotgo-mcp` provides a `batch` tool to execute a sequence of deterministic actions in a single turn without round-trip screenshot overhead:
+
+```json
+{
+  "actions": [
+    {"action": "left_click", "coordinate": [500, 180]},
+    {"action": "type", "text": "hello world"},
+    {"action": "key", "text": "enter"},
+    {"action": "wait", "duration": 2},
+    {"action": "screenshot"}
+  ]
+}
+```
+
+- **Execution Limits**:
+  - Maximum **20 actions** per batch.
+  - Maximum total `wait` duration of **30 seconds** across the batch.
+  - `screenshot` and `zoom` can only appear as the **last action** in the batch (returns at most one image).
+- **Strict Pre-validation**: The entire batch is validated before any action executes. If any action name is unknown or arguments are invalid, the entire batch is rejected with zero driver invocations.
+- **Sequential Evaluation**: Actions execute sequentially. If an action fails (e.g., blocked by the protected window guard), subsequent actions are skipped with `Not executed: an earlier computer action in this turn failed.`, and the overall response is marked as `isError: true` with all item outcomes reported.
+
+### Long-Text Paste Input
+
+When typing long strings, typing key by key can be slow and subject to IME, auto-numbering, or spell-checking interference in applications like Word/WPS.
+
+- **Threshold**: Strings longer than `--paste-threshold` characters (measured in unicode runes, default `20`) are automatically written to the system clipboard and pasted using `Ctrl+V` (`Cmd+V` on macOS).
+- **Clipboard Restoration**: The previous clipboard contents are read before pasting and restored after approximately 150ms. Note that user clipboard changes during this 150ms window may be overwritten, and only text contents can be restored.
+- **Failure Safety**: If clipboard write or paste fails, an error is returned and `type` does **not** fall back to character-by-character typing to prevent duplicate inputs.
+- **Disabling**: Set `--paste-threshold 0` to disable clipboard paste and type all text character-by-character.
+
 ### Protected Windows Guard
 
 By default, `robotgo-mcp` protects against accidental keystrokes into windows hosting developer or administrative sessions. Each time `key`, `type`, or `hold_key` is about to execute, the server checks the title of the currently focused foreground window. If the title contains any protected substring (case-insensitive substring match), the keyboard action is refused, preventing automated keystrokes from closing developer tools or injecting unintended commands:

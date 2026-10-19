@@ -125,6 +125,14 @@ func (d *fakeDriver) Type(text string) error {
 	return d.record(driverCall{name: "type", text: text})
 }
 
+func (d *fakeDriver) ReadClipboard() (string, error) { return "", nil }
+
+func (d *fakeDriver) WriteClipboard(text string) error {
+	return d.record(driverCall{name: "write_clipboard", text: text})
+}
+
+func (d *fakeDriver) PasteKeys() error { return d.record(driverCall{name: "paste_keys"}) }
+
 func (d *fakeDriver) Scroll(amount int, direction string) error {
 	return d.record(driverCall{name: "scroll", amount: amount, direction: direction})
 }

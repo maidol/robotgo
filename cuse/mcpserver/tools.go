@@ -279,6 +279,59 @@ func decodePoint(data json.RawMessage, name string) (*cuse.Point, error) {
 	return &cuse.Point{X: values[0], Y: values[1]}, nil
 }
 
+// maxBatchActions caps one batch call.
+const maxBatchActions = 20
+
+// maxBatchWait caps the summed wait duration of one batch call.
+const maxBatchWait = 30 * time.Second
+
+// batchItemSchema is one flat object: action names every single tool, and every
+// single-tool argument is an optional property. No oneOf, anyOf or type unions.
+func batchItemSchema() map[string]any {
+	names := make([]string, 0, len(toolSpecs))
+	properties := map[string]any{}
+	for _, spec := range toolSpecs {
+		names = append(names, spec.name)
+		for key, value := range spec.schema["properties"].(map[string]any) {
+			properties[key] = value
+		}
+	}
+	properties["action"] = map[string]any{"type": "string", "enum": names}
+	return objectSchema(properties, "action")
+}
+
+func batchSchema() map[string]any {
+	return objectSchema(map[string]any{
+		"actions": map[string]any{"type": "array", "items": batchItemSchema(), "minItems": 1, "maxItems": maxBatchActions},
+	}, "actions")
+}
+
+// translateBatchItem validates one batch item with the same rules as the
+// single tool of that name, including the key repeat cap from handleTool.
+func translateBatchItem(raw json.RawMessage) (string, cuse.Action, error) {
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
+		return "", cuse.Action{}, errors.New("mcpserver: each batch item must be an object")
+	}
+	var name string
+	if err := json.Unmarshal(args["action"], &name); err != nil || name == "" {
+		return "", cuse.Action{}, errors.New(`mcpserver: each batch item needs a string "action"`)
+	}
+	delete(args, "action")
+	rest, err := json.Marshal(args)
+	if err != nil {
+		return name, cuse.Action{}, err
+	}
+	action, err := translateAction(name, rest)
+	if err != nil {
+		return name, cuse.Action{}, err
+	}
+	if name == "key" && action.Repeat > 100 {
+		return name, cuse.Action{}, errors.New("mcpserver: repeat must not exceed 100")
+	}
+	return name, action, nil
+}
+
 func toolSpecByName(name string) (toolSpec, bool) {
 	for _, spec := range toolSpecs {
 		if spec.name == name {
@@ -314,6 +367,77 @@ func handleTool(callCtx, rootCtx context.Context, executor Executor, spec toolSp
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{Data: result.PNG, MIMEType: "image/png"}}}, nil
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: result.Text}}}, nil
+}
+
+func handleBatch(callCtx, rootCtx context.Context, executor Executor, raw json.RawMessage) (*mcp.CallToolResult, error) {
+	var input struct {
+		Actions []json.RawMessage `json:"actions"`
+	}
+	if err := json.Unmarshal(raw, &input); err != nil || len(input.Actions) == 0 {
+		return toolError(errors.New("mcpserver: actions must be a non-empty array")), nil
+	}
+	if len(input.Actions) > maxBatchActions {
+		return toolError(fmt.Errorf("mcpserver: batch exceeds %d actions", maxBatchActions)), nil
+	}
+
+	actions := make([]cuse.Action, len(input.Actions))
+	names := make([]string, len(input.Actions))
+	var totalWait time.Duration
+	for i, rawItem := range input.Actions {
+		name, action, err := translateBatchItem(rawItem)
+		if err != nil {
+			return toolError(fmt.Errorf("batch item %d: %w", i+1, err)), nil
+		}
+		if (name == "screenshot" || name == "zoom") && i != len(input.Actions)-1 {
+			return toolError(fmt.Errorf("batch item %d: %s can only be the last action in a batch", i+1, name)), nil
+		}
+		if name == "wait" {
+			totalWait += action.Duration
+			if totalWait > maxBatchWait {
+				return toolError(fmt.Errorf("batch exceeds maximum total wait time of %s", maxBatchWait)), nil
+			}
+		}
+		names[i] = name
+		actions[i] = action
+	}
+
+	ctx, cancel := context.WithCancel(callCtx)
+	stop := context.AfterFunc(rootCtx, cancel)
+	defer func() {
+		stop()
+		cancel()
+	}()
+
+	results := executor.Execute(ctx, actions)
+	if len(results) != len(actions) {
+		return toolError(errors.New("mcpserver: executor returned an unexpected result count")), nil
+	}
+
+	var contents []mcp.Content
+	hasError := false
+	for i, res := range results {
+		statusText := res.Text
+		if res.Err != nil {
+			hasError = true
+			statusText = res.Err.Error()
+		}
+		contents = append(contents, &mcp.TextContent{
+			Text: fmt.Sprintf("action %d (%s): %s", i+1, names[i], statusText),
+		})
+	}
+
+	lastIdx := len(results) - 1
+	if lastIdx >= 0 && (names[lastIdx] == "screenshot" || names[lastIdx] == "zoom") && results[lastIdx].Err == nil && len(results[lastIdx].PNG) > 0 {
+		contents = append(contents, &mcp.ImageContent{
+			Data:     results[lastIdx].PNG,
+			MIMEType: "image/png",
+		})
+	}
+
+	return &mcp.CallToolResult{
+		IsError: hasError,
+		Content: contents,
+	}, nil
 }
 
 func toolError(err error) *mcp.CallToolResult {

@@ -5,6 +5,8 @@
 
 ### Fixed
 
+- [NEW] robotgo-mcp: add `batch` tool for multi-action execution in a single round-trip with strict pre-validation, max 20 actions, max 30s total wait, and optional trailing screenshot/zoom.
+- [NEW] robotgo-mcp: add long-text clipboard paste (`--paste-threshold`, default 20 runes, 0 disables). Types longer than threshold write to clipboard, send paste chord (`ctrl+v` / `cmd+v`), and restore previous clipboard text after ~150ms without falling back on failure.
 - [SECURITY] robotgo-mcp: add protected windows guard (`--protected-windows`). Keyboard actions (`key`, `type`, `hold_key`) are refused when the focused foreground window matches protected developer/terminal titles (e.g. `Visual Studio Code`, `PowerShell`, `Command Prompt`, `Windows Terminal`, `Remote Desktop`, `PuTTY`, `MobaXterm`). Non-keyboard actions like clicks remain allowed so targets can be focused first. Disabled with `--protected-windows=`.
 - [FIX] libei backend: `Move`/`MoveSmooth` were no-ops and `Location` always returned (0, 0) under `-tags libei` (#783). The RemoteDesktop session now links a ScreenCast monitor stream so `NotifyPointerMotionAbsolute` works, `Move` falls back to relative motion when no stream is available, `MoveSmooth` targets an absolute position, `Location` reports the last injected position, and `GetScreenSize`/`GetScreenRect` return the stream geometry. Added `libei.LinkScreenCast` to opt out of the stream.
 - [FIX] libei backend: `Location` is now a pure query — it no longer opens a RemoteDesktop session (polling it re-prompted the consent dialog whenever the session was denied or closed) and keeps reporting the last injected position after the portal closes the session (#783).

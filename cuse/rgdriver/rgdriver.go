@@ -36,6 +36,9 @@ type backend struct {
 	scrollDir     func(int, ...any) error
 	getTitle      func(...int) string
 	checkAccess   func(bool) bool
+	readAll       func() (string, error)
+	writeAll      func(string) error
+	cmdV          func(...int) error
 }
 
 type Driver struct{ b backend }
@@ -58,6 +61,9 @@ func New() *Driver {
 		scrollDir:     robotgo.ScrollDir,
 		getTitle:      robotgo.GetTitle,
 		checkAccess:   robotgo.CheckAccess,
+		readAll:       robotgo.ReadAll,
+		writeAll:      robotgo.WriteAll,
+		cmdV:          robotgo.CmdV,
 	})
 }
 
@@ -116,6 +122,12 @@ func (d *Driver) KeyTap(key string, mods ...string) error {
 }
 
 func (d *Driver) Type(text string) error { return d.b.typeStr(text) }
+
+func (d *Driver) ReadClipboard() (string, error) { return d.b.readAll() }
+
+func (d *Driver) WriteClipboard(text string) error { return d.b.writeAll(text) }
+
+func (d *Driver) PasteKeys() error { return d.b.cmdV() }
 
 func (d *Driver) Scroll(amount int, direction string) error {
 	return d.b.scrollDir(amount, direction)
