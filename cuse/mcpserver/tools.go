@@ -67,7 +67,7 @@ var toolSpecs = []toolSpec{
 	{name: "double_click", description: "Double-click the left mouse button.", action: "double_click", schema: clickSchema()},
 	{name: "triple_click", description: "Triple-click the left mouse button.", action: "triple_click", schema: clickSchema()},
 	{name: "left_click_drag", description: "Drag the left mouse button.", action: "left_click_drag", schema: objectSchema(map[string]any{"start_coordinate": pointSchema(), "coordinate": pointSchema(), "text": stringSchema()}, "start_coordinate", "coordinate")},
-	{name: "mouse_move", description: "Move the mouse cursor.", action: "mouse_move", schema: objectSchema(map[string]any{"coordinate": pointSchema()}, "coordinate")},
+	{name: "mouse_move", description: "Move the mouse cursor without clicking. Clicks and scroll take a coordinate themselves; do not call this before them.", action: "mouse_move", schema: objectSchema(map[string]any{"coordinate": pointSchema()}, "coordinate")},
 	{name: "left_mouse_down", description: "Press the left mouse button at the current position.", action: "left_mouse_down", schema: objectSchema(nil)},
 	{name: "left_mouse_up", description: "Release the left mouse button at the current position.", action: "left_mouse_up", schema: objectSchema(nil)},
 	{name: "cursor_position", description: "Report the cursor position.", action: "cursor_position", schema: objectSchema(nil)},

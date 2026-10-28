@@ -24,9 +24,16 @@ type Executor interface {
 	Execute(context.Context, []cuse.Action) []cuse.Result
 }
 
+// serverInstructions reach the model even while the tools themselves are
+// deferred, so they carry the advice that saves whole model turns.
+const serverInstructions = `Each tool call costs a full model turn. To save turns:
+- left_click, right_click, middle_click, double_click, triple_click and scroll take a coordinate and move the cursor there first. Do not call mouse_move before them.
+- When the next actions are known and only the end result needs checking, call batch with screenshot as the last action, for example a click then a screenshot, a scroll then a screenshot, or a wait then a screenshot.
+- Call screenshot on its own only when the next action depends on what the screen shows now.`
+
 // NewServer creates an MCP server backed by an executor.
 func NewServer(ctx context.Context, executor Executor) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "robotgo-mcp", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "robotgo-mcp", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: serverInstructions})
 	for _, spec := range toolSpecs {
 		toolSpec := spec
 		server.AddTool(&mcp.Tool{Name: toolSpec.name, Description: toolSpec.description, InputSchema: toolSpec.schema}, func(callCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
