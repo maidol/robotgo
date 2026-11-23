@@ -747,6 +747,54 @@ HTTP 模式只监听回环地址。`--transport` 默认是 `stdio`，启用 HTTP
 
 header 中的 `${ROBOTGO_MCP_TOKEN}` 展开按 Claude Code 文档里的 `${VAR}` 写法配置，但尚未在这套部署上端到端确认。
 
+### Ego 浏览器工具（Windows HTTP，默认关闭）
+
+在同一个已登录的 Windows 桌面账户下运行原生 Ego Lite CLI 和 RobotGo。先准备一个专用页面，审核控件行为，再绑定一个现有的 `agent` 所有的 Ego Space。在本机 Ego CLI 中用 `listTaskSpaces()` 查看 Space ID 和所有权，用该 Space 的 `task.tabs()` 查看标签、target ID 和精确 URL。Ego 工具不提供导航、任意脚本、任意选择器，也不进入 `batch`。绑定页面不是沙箱：只授权行为可信的控件，不授权会提交或外发数据的控件。
+
+在本机保存 JSON 授权文件，把以下示例值换成你在本机核对过的值：
+
+```json
+{
+  "space_id": 5,
+  "label": "p1",
+  "target_id": "fixture-target",
+  "url": "http://127.0.0.1:8080/form",
+  "cli": "C:\\Tools\\Ego\\ego-browser.exe",
+  "controls": [
+    {"name": "input", "id": "q", "operations": ["read", "fill"]},
+    {"name": "apply", "id": "apply", "operations": ["click"]},
+    {"name": "result", "id": "result", "operations": ["read"]}
+  ]
+}
+```
+
+URL 须为规范化的 HTTPS 或回环 HTTP，包含明确路径，不含片段或用户信息。`name` 是客户端使用的逻辑名；`id` 是字面 DOM ID，不是选择器。读取支持 text/search 输入框、textarea 和 output；填写支持可编辑的 text/search 输入框和 textarea；点击仅支持 `button[type=button]`。CLI 必须指向本机固定盘上可信原生程序的**实际绝对路径**，不要使用 `PATH` 别名或重定向路径。
+
+授权文件须由 RobotGo 运行账户拥有，使用受保护的 DACL，不继承权限，也不授权其他普通用户（允许 SYSTEM 和 Administrators）。可在同一账户下运行以下命令，仅给刚创建的授权文件设置当前账户专用权限：
+
+```powershell
+$config = 'C:\RobotGo\ego-binding.json'  # 刚创建的授权文件
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+Set-Acl -LiteralPath $config -AclObject $acl
+& "$env:USERPROFILE\bin\robotgo-mcp.exe" --transport http --addr 127.0.0.1:7788 --ego-config $config
+```
+
+继续使用上文的 Bearer token 和 `/mcp` 配置。Ego 不能与 `--dry-run` 同时启用，沿用现有的 `--stop-file` 和 `--audit-log` 设置。
+
+| 工具 | 参数 |
+| --- | --- |
+| `ego_read` | `{}`；成功时返回授权字段的 `values` 和 `observation` |
+| `ego_fill` | `control`、`observation`、`text`（最多 256 个 UTF-8 字节） |
+| `ego_click` | `control`、`observation` |
+
+每次写入前先读。观察凭据 30 秒过期，只能用于一次写入；再次读取会替换旧凭据，页面重载会使旧文档绑定失效。结果状态为 `ok`、`denied`（附 `reason`）或 `outcome_unknown`。遇到 `outcome_unknown` **不要重试，也不要用桌面工具重做**。未启用 STOP 时仍可读取核对，但读取和重启都不会解锁写入。未决标记保存在 `%APPDATA%\robotgo-mcp-ego`；不要通过删除标记来恢复写入。应停止操作，由本机操作者确认实际效果以及是否仍有在途动作；没有远程解锁工具。
+
+创建配置的 STOP 文件可拦截新请求和还未到达动作边界的写入，但不能撤销已经发往浏览器的动作。`ego_action` 审计记录包含阶段、逻辑操作／控件和整数 `duration_ms`，即从进入控制器到该阶段的耗时；不记录页面值、填写文本、凭据或原始 CLI 输出。回滚时先停止候选实例，再不带 `--ego-config` 重启，桌面工具和 `batch` 仍可用。保留未决标记供调查。
+
 ## Authors
 
 - [作者 Evans](https://github.com/vcaesar)

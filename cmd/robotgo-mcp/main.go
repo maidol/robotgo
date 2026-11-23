@@ -28,8 +28,10 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/go-vgo/robotgo/cuse"
+	"github.com/go-vgo/robotgo/cuse/ego"
 	"github.com/go-vgo/robotgo/cuse/guard"
 	"github.com/go-vgo/robotgo/cuse/mcpserver"
 	"github.com/go-vgo/robotgo/cuse/rgdriver"
@@ -70,6 +72,7 @@ type config struct {
 	protectedWindows []string
 	protectedDisable bool
 	pasteThreshold   int
+	ego              *egoBinding
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependencies) int {
@@ -78,6 +81,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
+	}
+
+	var egoRunner ego.Runner
+	var egoState *os.File
+	if cfg.ego != nil {
+		egoRunner, egoState, err = prepareEgo(&cfg, deps)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		defer egoState.Close()
 	}
 
 	rootCtx, cancel := deps.NewRoot()
@@ -130,7 +144,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		if !ok {
 			runErr = errors.New("robotgo-mcp: HTTP transport requires guard gate")
 		} else {
-			runErr = serveHTTP(rootCtx, cfg, httpGuard, server, deps, stderr)
+			if cfg.ego != nil {
+				controller, err := ego.NewController(cfg.ego.controllerBinding(), egoRunner,
+					egoActionGuard{httpGuard, cfg.stopFile}, ego.ControllerOptions{StateDir: egoState.Name(), ObservationTTL: 30 * time.Second})
+				if err == nil {
+					mcpserver.RegisterEgo(rootCtx, server, controller)
+				}
+				runErr = err
+			}
+			if runErr == nil {
+				runErr = serveHTTP(rootCtx, cfg, httpGuard, server, deps, stderr)
+			}
 		}
 	} else {
 		runErr = deps.RunServer(rootCtx, server, stdin, stdout)
@@ -223,9 +247,10 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 		protectedWindows: append([]string(nil), cuse.DefaultProtectedWindows...),
 		pasteThreshold:   cuse.DefaultPasteThreshold,
 	}
-	var protectedWindowsFlag string
+	var protectedWindowsFlag, egoConfigPath string
 	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	flags.StringVar(&egoConfigPath, "ego-config", "", "private local Ego authorization file (Windows loopback HTTP only)")
 	flags.StringVar(&cfg.transport, "transport", cfg.transport, "MCP transport: stdio or http")
 	flags.StringVar(&cfg.addr, "addr", cfg.addr, "HTTP listen address (loopback only)")
 	flags.IntVar(&cfg.maxLongEdge, "max-long-edge", cfg.maxLongEdge, "maximum screenshot long edge")
@@ -276,6 +301,13 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	}
 	if cfg.maxLongEdge <= 0 || cfg.maxLongEdge > 2576 {
 		return config{}, fmt.Errorf("robotgo-mcp: max-long-edge must be between 1 and 2576")
+	}
+	if egoConfigPath != "" {
+		binding, err := checkEgoStartup(egoConfigPath, cfg)
+		if err != nil {
+			return config{}, err
+		}
+		cfg.ego = &binding
 	}
 	if cfg.stopFile == "" || cfg.auditLog == "" {
 		stateDir, err := stateDirectory(deps)

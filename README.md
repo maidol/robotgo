@@ -804,6 +804,54 @@ This setup assumes the Windows machine is a computer you use every day: you stay
 
 The `${ROBOTGO_MCP_TOKEN}` header expansion follows Claude Code's documented `${VAR}` syntax but has not yet been confirmed end to end with this setup.
 
+### Ego browser tools (Windows HTTP, opt-in)
+
+Ego is off by default. Run the native Ego Lite CLI and RobotGo in the same signed-in Windows desktop account. Start with a dedicated page whose controls you have reviewed; use an existing `agent`-owned Ego Space. In the local Ego CLI, `listTaskSpaces()` shows the Space ID and ownership, and `task.tabs()` for that Space shows each label, target ID, and exact URL. The tools cannot navigate, run arbitrary scripts or selectors, or be called from `batch`. A bound page is **not** a sandbox: only authorize buttons and input handlers whose effects you trust. Do not authorize controls that submit or send data.
+
+Save a local JSON authorization file. Replace all sample binding values with the ones you verified on this machine:
+
+```json
+{
+  "space_id": 5,
+  "label": "p1",
+  "target_id": "fixture-target",
+  "url": "http://127.0.0.1:8080/form",
+  "cli": "C:\\Tools\\Ego\\ego-browser.exe",
+  "controls": [
+    {"name": "input", "id": "q", "operations": ["read", "fill"]},
+    {"name": "apply", "id": "apply", "operations": ["click"]},
+    {"name": "result", "id": "result", "operations": ["read"]}
+  ]
+}
+```
+
+Use a canonical HTTPS or loopback HTTP URL with an explicit path, no fragment, and no user information. `name` is what clients use; `id` is the literal DOM ID, not a selector. Reads support text/search inputs, textareas, and output elements; fill supports editable text/search inputs and textareas; click supports `button[type=button]`. Use the trusted executable's **actual absolute path** on a fixed local drive, not a `PATH` alias or a redirected path.
+
+The authorization file must be owned by the RobotGo account and have a protected DACL, with no inherited grants and no access granted to other users (SYSTEM and Administrators are allowed). To set an account-only ACL on the file you just created, run in that same account:
+
+```powershell
+$config = 'C:\RobotGo\ego-binding.json'  # file you just created
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+Set-Acl -LiteralPath $config -AclObject $acl
+& "$env:USERPROFILE\bin\robotgo-mcp.exe" --transport http --addr 127.0.0.1:7788 --ego-config $config
+```
+
+Keep the existing bearer token and `/mcp` setup above. `--dry-run` cannot be combined with Ego. The existing `--stop-file` and `--audit-log` settings apply to Ego too.
+
+| Tool | Arguments |
+| --- | --- |
+| `ego_read` | `{}`; returns authorized `values` and an `observation` on success |
+| `ego_fill` | `control`, `observation`, `text` (up to 256 UTF-8 bytes) |
+| `ego_click` | `control`, `observation` |
+
+Start with a read for each write. The observation expires after 30 seconds, is single-use for writing, and is replaced by a new read; a reload invalidates its document binding. Results have status `ok`, `denied` (with a `reason`), or `outcome_unknown`. After `outcome_unknown`, **do not retry or repeat the action with desktop tools**. Reads can still be used to inspect the page when STOP is not active, but neither a read nor a restart unlocks writes. The pending marker is kept under `%APPDATA%\robotgo-mcp-ego`; do not delete it to resume. Stop and have the local operator verify the actual effect and that no action remains in flight. There is no remote unlock tool.
+
+Create the configured STOP file to block new requests and writes that have not reached the action boundary; it cannot undo an action already sent to the browser. Audit entries of kind `ego_action` contain the phase, logical operation/control, and integer `duration_ms` elapsed from controller entry to that phase. They do not include page values, fill text, credentials, or raw CLI output. To roll back, stop the candidate and restart without `--ego-config`; the desktop tools and `batch` remain available. Keep any pending marker for investigation.
+
 ## Authors
 
 - [The author is Evans](https://github.com/vcaesar)
