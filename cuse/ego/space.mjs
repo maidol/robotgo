@@ -116,7 +116,56 @@ function chunks(data) {
   return values;
 }
 
+function callDocument(page, doc, {op, id, text, direction, url}) {
+  return page.cdp('Runtime.callFunctionOn', {objectId:doc.objectId,
+    functionDeclaration:operate.toString(), returnByValue:true,
+    arguments:[{value:{op,id,text,direction,url}}]});
+}
+
+function validBatch(actions) {
+  return Array.isArray(actions) && actions.length >= 1 && actions.length <= 12 && actions.every(a => {
+    if (!a || Object.getPrototypeOf(a) !== Object.prototype) return false;
+    const keys = Object.keys(a).length;
+    if (a.action === 'read') return keys === 1;
+    if (!identifier(a.element)) return false;
+    if (a.action === 'click') return keys === 2;
+    return a.action === 'fill' && keys === 3 && typeof a.text === 'string' && Buffer.byteLength(a.text) <= 2048;
+  });
+}
+
+async function runBatch(p, noStop, page, doc, url, isCurrent) {
+  const reads = [];
+  let completed = 0;
+  const receipt = (status, step_state) => ok(chunks(JSON.stringify({status, completed, step_state, reads})));
+  for (const {action:op, element:id, text} of p.actions) {
+    let sent = false;
+    const failure = () => sent && writes.has(op) ? receipt('outcome_unknown', 'unknown') :
+      receipt('denied', sent ? 'denied' : 'not_started');
+    try {
+      if (!await isCurrent() || !await doc.same()) return failure();
+      await noStop(p.stopPath);
+      sent = true;
+      const reply = await callDocument(page, doc, {op,id,text,url});
+      const value = reply?.result?.value;
+      if (reply?.exceptionDetails) return failure();
+      if (value === 'denied') return receipt('denied', 'denied');
+      if (!await isCurrent() || !await doc.same()) return failure();
+      if (op === 'read') {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) return failure();
+        const observation = {step:completed+1,data:value};
+        reads.push(observation);
+        // Bound the whole receipt before chunking. Keep the step index when
+        // dropping an observation; never return cut-off JSON.
+        if (Buffer.byteLength(JSON.stringify(reads)) > 4600) observation.data = null;
+      } else if (value !== 'ok') return failure();
+      completed++;
+    } catch { return failure(); }
+  }
+  return receipt('ok');
+}
+
 export async function runSpace(p, noStop) {
+  if (p.op === 'batch' && !validBatch(p.actions)) return denied;
   if (!/^[a-f0-9]{32}$/.test(p.nonce) || typeof p.stopPath !== 'string') return denied;
   const title = 'RobotGo dedicated ' + p.nonce;
   const inspect = p.op === 'verify' || p.op === 'tabs' || p.op === 'recover';
@@ -193,15 +242,14 @@ export async function runSpace(p, noStop) {
       await writeFile(new URL('screenshot.jpg', import.meta.url), Buffer.from(shot.data,'base64'), {flag:'wx'});
       return ok();
     }
-    if (!['read','click','fill','scroll'].includes(p.op)) return denied;
+    if (!['read','click','fill','scroll','batch'].includes(p.op)) return denied;
     if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
     const doc = await pinnedDocument(page, tab.url);
+    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, isCurrent);
     if (!await doc.same() || !await isCurrent()) return denied;
     await noStop(p.stopPath);
     actionStarted = writes.has(p.op);
-    const reply = await page.cdp('Runtime.callFunctionOn', {objectId:doc.objectId,
-      functionDeclaration:operate.toString(), returnByValue:true,
-      arguments:[{value:{op:p.op,id:p.element,text:p.text,direction:p.direction,url:tab.url}}]});
+    const reply = await callDocument(page, doc, {op:p.op,id:p.element,text:p.text,direction:p.direction,url:tab.url});
     if (reply?.exceptionDetails) return actionStarted ? unknown : denied;
     const value = reply?.result?.value;
     if (value === 'denied') return denied;

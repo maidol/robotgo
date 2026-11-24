@@ -59,12 +59,13 @@ func lookupFailure(reply SpaceResult) spaceLookupFailure {
 
 // SpaceRequest contains only parameters for fixed browser operations.
 type SpaceRequest struct {
-	Op        string `json:"op"`
-	Tab       string `json:"tab,omitempty"`
-	URL       string `json:"url,omitempty"`
-	ID        string `json:"element,omitempty"`
-	Text      string `json:"text"`
-	Direction string `json:"direction,omitempty"`
+	Op          string `json:"op"`
+	Tab         string `json:"tab,omitempty"`
+	URL         string `json:"url,omitempty"`
+	ID          string `json:"element,omitempty"`
+	Text        string `json:"text"`
+	Direction   string `json:"direction,omitempty"`
+	ActionsJSON string `json:"actions_json,omitempty"`
 }
 
 type SpaceResult struct {
@@ -83,9 +84,10 @@ type spaceIdentity struct {
 type spacePacket struct {
 	SpaceRequest
 	spaceIdentity
-	StopPath        string `json:"stopPath,omitempty"`
-	ExcludedSpaceID uint64 `json:"excludedSpaceId,omitempty"`
-	RetiredSpaceID  uint64 `json:"retiredSpaceId,omitempty"`
+	StopPath        string        `json:"stopPath,omitempty"`
+	ExcludedSpaceID uint64        `json:"excludedSpaceId,omitempty"`
+	RetiredSpaceID  uint64        `json:"retiredSpaceId,omitempty"`
+	Actions         []spaceAction `json:"actions,omitempty"`
 }
 
 type spaceRunner func(context.Context, spacePacket) (SpaceResult, error)
@@ -316,9 +318,23 @@ func (s *DedicatedSpace) allowed(ctx context.Context) bool {
 
 func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	deny := func(reason string) SpaceResult { return SpaceResult{Status: "denied", Reason: reason} }
-	write, valid := validSpaceRequest(r)
-	if !valid {
-		return deny("arguments")
+	var actions []spaceAction
+	var write bool
+	if r.Op == "batch" {
+		if r.Tab != "p1" || r.URL != "" || r.ID != "" || r.Text != "" || r.Direction != "" {
+			return deny("arguments")
+		}
+		actions, write = parseSpaceActions(r.ActionsJSON)
+		if len(actions) == 0 {
+			return deny("arguments")
+		}
+		r.ActionsJSON = ""
+	} else {
+		var valid bool
+		write, valid = validSpaceRequest(r)
+		if !valid || r.ActionsJSON != "" {
+			return deny("arguments")
+		}
 	}
 	if !s.mu.TryLock() {
 		return deny("busy")
@@ -405,7 +421,10 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 			return deny("guard")
 		}
 	}
-	out, err := s.run(ctx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity})
+	out, err := s.run(ctx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity, Actions: actions})
+	if r.Op == "batch" && err == nil && out.Status == "ok" {
+		out.Status, err = spaceBatchStatus(out.Values, actions)
+	}
 	if r.Op == "tabs" && err == nil && ctx.Err() == nil && spaceAbsent(out) {
 		s.temporaryReady = false
 		if recovered {
@@ -444,7 +463,11 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	if !write {
 		return deny("browser_or_guard")
 	}
-	_ = s.guard.Record("outcome_unknown", audit, "", time.Since(start))
+	auditErr := s.guard.Record("outcome_unknown", audit, "", time.Since(start))
+	if r.Op == "batch" && err == nil && ctx.Err() == nil && auditErr == nil && out.Status == "outcome_unknown" {
+		out.SpaceMode = mode
+		return out
+	}
 	return SpaceResult{Status: "outcome_unknown", SpaceMode: mode}
 }
 

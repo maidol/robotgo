@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-vgo/robotgo/cuse/ego"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -44,10 +45,40 @@ func TestEgoToolsDisabledKeepsDesktopContract(t *testing.T) {
 	}
 }
 
+func TestDedicatedEgoBatch(t *testing.T) {
+	server := NewServer(t.Context(), newTestExecutor(t, &testDriver{}, &testGate{}))
+	// Zero-value DedicatedSpace cannot dispatch. Its distinct error verifies
+	// that valid input reached Call and malformed input was rejected earlier.
+	RegisterEgoSpace(t.Context(), server, &ego.DedicatedSpace{})
+	client := connectEgoServer(t, server)
+	for _, tc := range []struct{ actions, reason string }{
+		{`[{"action":"fill","element":"query","text":""},{"action":"read"}]`, "busy_or_unavailable"},
+		{`[{"action":"fill","element":"query","text":"x"},{"action":"read","element":"query"}]`, "arguments"},
+		{`[{"action":"fill","element":"query","text":null}]`, "arguments"},
+		{`[{"action":"click","action":"read"}]`, "arguments"},
+	} {
+		result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "ego_batch", Arguments: map[string]any{
+			"tab": "p1", "actions_json": tc.actions,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := result.StructuredContent.(map[string]any)
+		if !result.IsError || body["reason"] != tc.reason {
+			t.Fatalf("actions=%s: result=%+v, want reason=%s", tc.actions, result, tc.reason)
+		}
+	}
+}
+
 func connectEgoTest(t *testing.T, run func(context.Context, egoRequest) (*mcp.CallToolResult, error)) *mcp.ClientSession {
 	t.Helper()
 	server := NewServer(t.Context(), newTestExecutor(t, &testDriver{}, &testGate{}))
 	registerEgoTools(server, run)
+	return connectEgoServer(t, server)
+}
+
+func connectEgoServer(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+	t.Helper()
 	a, b := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(t.Context(), a, nil)
 	if err != nil {

@@ -35,6 +35,7 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 		{"scroll", "Scroll one Ego tab up or down.", []string{"tab", "direction"}},
 		{"click", "Click a visible non-submit button by its live DOM ID. Obtain confirmation before any action that sends or submits data.", []string{"tab", "element"}},
 		{"fill", "Fill a visible text field by its live DOM ID without submitting it.", []string{"tab", "element", "text"}},
+		{"batch", "Run 1–12 fill, click or read actions in order on the same p1 document. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data.", []string{"tab", "actions_json"}},
 	} {
 		props := make(map[string]any, len(spec.fields))
 		for _, field := range spec.fields {
@@ -76,7 +77,11 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 				body["reason"] = r.Reason
 			}
 			if r.Values != nil {
-				body["data"] = data.String()
+				if spec.op == "batch" {
+					body["batch"] = json.RawMessage(data.String())
+				} else {
+					body["data"] = data.String()
+				}
 			}
 			if r.Values["truncated"] == "true" {
 				body["truncated"] = true
