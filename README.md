@@ -806,67 +806,19 @@ The `${ROBOTGO_MCP_TOKEN}` header expansion follows Claude Code's documented `${
 
 ### Dedicated Ego Space (Windows HTTP, no configuration file)
 
-Start RobotGo with `--ego` instead of `--ego-config`:
+Start RobotGo with `--ego`:
 
 ```powershell
 .\robotgo-mcp.exe --transport http --addr 127.0.0.1:7788 --ego
 ```
 
-Run Ego Lite and RobotGo in the same signed-in Windows account. The server uses the native `ego-browser.exe` on `PATH` (or the trusted absolute path in `ROBOTGO_EGO_CLI`). Starting RobotGo or listing MCP tools does not launch Ego Lite. The first accepted `ego_*` call invokes the Ego CLI, which can start Ego Lite on demand. That call creates the dedicated Space on first use or verifies the saved Space within the same Windows boot. No page, Space, tab, or control authorization file is required. The existing bearer token, STOP and audit settings still apply; `--ego` cannot be combined with `--ego-config` or `--dry-run`.
+Run Ego Lite and RobotGo in the same signed-in Windows account. The server uses the native `ego-browser.exe` on `PATH` (or the trusted absolute path in `ROBOTGO_EGO_CLI`). Starting RobotGo or listing MCP tools does not launch Ego Lite. The first accepted `ego_*` call invokes the Ego CLI, which can start Ego Lite on demand. That call creates the dedicated Space on first use or verifies the saved Space within the same Windows boot. No page, Space, tab, or control authorization file is required. The existing bearer token, STOP and audit settings still apply; `--ego` cannot be combined with `--dry-run`.
 
 - `ego_tabs` lists tabs. Browser actions support only Ego's native `tab: "p1"`. Use `ego_open` with `tab` and an HTTP(S) `url` to load the default new tab; it will not overwrite an existing web page. Use `ego_navigate` with the same fields to change the page. No close tool is exposed: closing the last tab removes the Space in the tested Ego Lite version, which prevents reuse.
 - `ego_read` and `ego_screenshot` take `tab`. Read returns bounded text and visible control IDs. `ego_scroll` takes `tab` and `direction` (`up` or `down`).
 - `ego_click` takes `tab` and `element` (a live DOM ID for a non-submit button); `ego_fill` also takes `text` (up to 2,048 UTF-8 bytes). No arbitrary scripts, selectors, raw CDP, or access to other Spaces. Confirm with the user before actions that send or submit data; a page's own handlers can have side effects.
 
 Private state is stored in `%APPDATA%\robotgo-mcp-ego-space`. `ego_tabs` reuses the saved Space when its identity matches. If Ego confirms that the saved dedicated or temporary Space ID is missing, the call can create one isolated temporary Space and return `space_mode: "temporary"`. After a RobotGo restart, call `ego_tabs` before using a saved temporary Space. The original state is left untouched; a replaced temporary identity and its pending marker, if any, are archived. No browser write is replayed across Spaces. For an unconfirmed temporary creation, `ego_tabs` can recover the already-created Space only if it verifies the saved random name, unique agent-owned ID, and readable tabs. It does not retry creation. A changed boot, identity mismatch, or unreadable or malformed registry does not trigger fallback; desktop tools remain available. An unconfirmed write keeps a durable write lock; do not retry it, clear the lock by deleting state, or repeat it via a desktop tool. To return to desktop-only mode, stop the server and omit `--ego` on restart.
-
-### Fixed-page Ego tools (`--ego-config`)
-
-Ego is off by default. Run the native Ego Lite CLI and RobotGo in the same signed-in Windows desktop account. Start with a dedicated page whose controls you have reviewed; use an existing `agent`-owned Ego Space. In the local Ego CLI, `listTaskSpaces()` shows the Space ID and ownership, and `task.tabs()` for that Space shows each label, target ID, and exact URL. The tools cannot navigate, run arbitrary scripts or selectors, or be called from `batch`. A bound page is **not** a sandbox: only authorize buttons and input handlers whose effects you trust. Do not authorize controls that submit or send data.
-
-Save a local JSON authorization file. Replace all sample binding values with the ones you verified on this machine:
-
-```json
-{
-  "space_id": 5,
-  "label": "p1",
-  "target_id": "fixture-target",
-  "url": "http://127.0.0.1:8080/form",
-  "cli": "C:\\Tools\\Ego\\ego-browser.exe",
-  "controls": [
-    {"name": "input", "id": "q", "operations": ["read", "fill"]},
-    {"name": "apply", "id": "apply", "operations": ["click"]},
-    {"name": "result", "id": "result", "operations": ["read"]}
-  ]
-}
-```
-
-Use a canonical HTTPS or loopback HTTP URL with an explicit path, no fragment, and no user information. `name` is what clients use; `id` is the literal DOM ID, not a selector. Reads support text/search inputs, textareas, and output elements; fill supports editable text/search inputs and textareas; click supports `button[type=button]`. Use the trusted executable's **actual absolute path** on a fixed local drive, not a `PATH` alias or a redirected path.
-
-The authorization file must be owned by the RobotGo account and have a protected DACL, with no inherited grants and no access granted to other users (SYSTEM and Administrators are allowed). To set an account-only ACL on the file you just created, run in that same account:
-
-```powershell
-$config = 'C:\RobotGo\ego-binding.json'  # file you just created
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl = [Security.AccessControl.FileSecurity]::new()
-$acl.SetOwner($sid)
-$acl.SetAccessRuleProtection($true, $false)
-$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
-Set-Acl -LiteralPath $config -AclObject $acl
-& "$env:USERPROFILE\bin\robotgo-mcp.exe" --transport http --addr 127.0.0.1:7788 --ego-config $config
-```
-
-Keep the existing bearer token and `/mcp` setup above. `--dry-run` cannot be combined with Ego. The existing `--stop-file` and `--audit-log` settings apply to Ego too.
-
-| Tool | Arguments |
-| --- | --- |
-| `ego_read` | `{}`; returns authorized `values` and an `observation` on success |
-| `ego_fill` | `control`, `observation`, `text` (up to 256 UTF-8 bytes) |
-| `ego_click` | `control`, `observation` |
-
-Start with a read for each write. The observation expires after 30 seconds, is single-use for writing, and is replaced by a new read; a reload invalidates its document binding. Results have status `ok`, `denied` (with a `reason`), or `outcome_unknown`. After `outcome_unknown`, **do not retry or repeat the action with desktop tools**. Reads can still be used to inspect the page when STOP is not active, but neither a read nor a restart unlocks writes. The pending marker is kept under `%APPDATA%\robotgo-mcp-ego`; do not delete it to resume. Stop and have the local operator verify the actual effect and that no action remains in flight. There is no remote unlock tool.
-
-Create the configured STOP file to block new requests and writes that have not reached the action boundary; it cannot undo an action already sent to the browser. Audit entries of kind `ego_action` contain the phase, logical operation/control, and integer `duration_ms` elapsed from controller entry to that phase. They do not include page values, fill text, credentials, or raw CLI output. To roll back, stop the candidate and restart without `--ego-config`; the desktop tools and `batch` remain available. Keep any pending marker for investigation.
 
 ## Authors
 

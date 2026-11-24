@@ -11,15 +11,12 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
 func TestEgoWindowsStatePersistsAndRejectsInheritedACL(t *testing.T) {
@@ -59,41 +56,20 @@ func TestEgoWindowsStatePersistsAndRejectsInheritedACL(t *testing.T) {
 
 func TestEgoWindowsStartupPreflight(t *testing.T) {
 	dir := t.TempDir()
-	path, cli := filepath.Join(dir, "binding.json"), filepath.Join(dir, "ego-browser.exe")
-	quotedCLI, _ := json.Marshal(cli)
-	binding := strings.Replace(validEgoBinding, `"C:\\Ego\\ego-browser.exe"`, string(quotedCLI), 1)
-	if err := os.WriteFile(path, []byte(binding), 0600); err != nil {
-		t.Fatal(err)
+	cli := filepath.Join(dir, "ego-browser.exe")
+	cfg := config{stopFile: filepath.Join(dir, "STOP")}
+	deps := Dependencies{
+		UserConfigDir: func() (string, error) { return dir, nil },
+		Getenv:        func(string) string { return cli },
 	}
-	cfg := config{transport: "http", addr: "127.0.0.1:7788"}
-	if _, err := checkEgoStartup(path, cfg); !errors.Is(err, errEgoBinding) {
-		t.Fatalf("unprotected config: %v", err)
-	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		user.User.Sid, nil, dacl, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := checkEgoStartup(path, cfg); !errors.Is(err, errEgoCLI) {
-		t.Fatalf("private config with missing CLI: %v", err)
+	if _, _, err := prepareEgo(&cfg, deps); !errors.Is(err, errEgoCLI) {
+		t.Fatalf("missing CLI: %v", err)
 	}
 	if err := os.WriteFile(cli, []byte("not a native executable"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkEgoStartup(path, cfg); !errors.Is(err, errEgoCLI) {
-		t.Fatalf("private config with fake CLI: %v", err)
+	if _, _, err := prepareEgo(&cfg, deps); !errors.Is(err, errEgoCLI) {
+		t.Fatalf("fake CLI: %v", err)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -106,18 +82,18 @@ func TestEgoWindowsStartupPreflight(t *testing.T) {
 	if err := os.WriteFile(cli, native, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkEgoStartup(path, cfg); err != nil {
-		t.Fatalf("native PE fixture must pass preflight: %v", err)
-	}
-	cfg.dryRun = true
-	if _, err := checkEgoStartup(path, cfg); err == nil || err.Error() != "robotgo-mcp: Ego cannot be enabled with --dry-run" {
-		t.Fatalf("Ego must not bypass dry-run: %v", err)
-	}
 	setup := newHTTPTestSetup(t, httpTestToken)
-	setup.deps.UserConfigDir = func() (string, error) { return dir, nil }
+	setup.deps.UserConfigDir = deps.UserConfigDir
+	getenv := setup.deps.Getenv
+	setup.deps.Getenv = func(name string) string {
+		if name == "ROBOTGO_EGO_CLI" {
+			return cli
+		}
+		return getenv(name)
+	}
 	running := &runningHTTPTest{setup: setup, done: make(chan int, 1)}
 	t.Cleanup(func() { running.stop(t, "Ego HTTP") })
-	args := append(setup.args("127.0.0.1:0"), "--ego-config", path)
+	args := append(setup.args("127.0.0.1:0"), "--ego")
 	go func() {
 		running.done <- run(args, strings.NewReader(""), &running.stdout, &running.stderr, setup.deps)
 	}()
@@ -137,7 +113,7 @@ func TestEgoWindowsStartupPreflight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"ego_read": true, "ego_click": true, "ego_fill": true, "batch": true}
+	want := map[string]bool{"ego_tabs": true, "ego_open": true, "ego_navigate": true, "ego_read": true, "ego_click": true, "ego_fill": true, "ego_scroll": true, "ego_screenshot": true, "batch": true}
 	for _, tool := range tools.Tools {
 		delete(want, tool.Name)
 	}

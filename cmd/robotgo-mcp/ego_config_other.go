@@ -14,14 +14,10 @@
 package main
 
 import (
+	"errors"
 	"os"
-
-	"github.com/go-vgo/robotgo/cuse/ego"
 )
 
-func prepareEgo(*config, Dependencies) (ego.Runner, *os.File, error) {
-	return nil, nil, errEgoBinding
+func prepareEgo(*config, Dependencies) (egoSpaceRunner, *os.File, error) {
+	return nil, nil, errors.New("robotgo-mcp: Ego requires Windows loopback HTTP")
 }
-
-func readEgoBinding(string) (egoBinding, error) { return egoBinding{}, errEgoBinding }
-func isEgoCLI(string) bool                      { return false }

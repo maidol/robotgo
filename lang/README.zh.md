@@ -749,67 +749,19 @@ header 中的 `${ROBOTGO_MCP_TOKEN}` 展开按 Claude Code 文档里的 `${VAR}`
 
 ### Ego 专用 Space（Windows HTTP，无需配置文件）
 
-使用 `--ego` 启动，不用传 `--ego-config`：
+使用 `--ego` 启动：
 
 ```powershell
 .\robotgo-mcp.exe --transport http --addr 127.0.0.1:7788 --ego
 ```
 
-在同一个已登录的 Windows 账户下运行 Ego Lite 和 RobotGo。服务器从 `PATH` 查找原生 `ego-browser.exe`；也可用 `ROBOTGO_EGO_CLI` 指定可信程序的实际绝对路径。启动 RobotGo 或列出 MCP 工具都不会拉起 Ego Lite。首个通过检查的 `ego_*` 调用才运行 Ego CLI，按需拉起 Ego Lite；首次使用时创建专用 Space，同一次 Windows 开机内再次使用时核对原 Space 后复用。不需要手填 Space ID、标签页、网址或控件，也不需要授权文件。继续沿用原有的 Bearer token、STOP 和审计设置；`--ego` 不可与 `--ego-config` 或 `--dry-run` 同用。
+在同一个已登录的 Windows 账户下运行 Ego Lite 和 RobotGo。服务器从 `PATH` 查找原生 `ego-browser.exe`；也可用 `ROBOTGO_EGO_CLI` 指定可信程序的实际绝对路径。启动 RobotGo 或列出 MCP 工具都不会拉起 Ego Lite。首个通过检查的 `ego_*` 调用才运行 Ego CLI，按需拉起 Ego Lite；首次使用时创建专用 Space，同一次 Windows 开机内再次使用时核对原 Space 后复用。不需要手填 Space ID、标签页、网址或控件，也不需要授权文件。继续沿用原有的 Bearer token、STOP 和审计设置；`--ego` 不可与 `--dry-run` 同用。
 
 - `ego_tabs` 列出标签页。页面操作只支持 Ego 的原生标签 `tab: "p1"`。用 `ego_open` 传入 `tab` 和 HTTP(S) `url`，在默认新标签页中加载网页；它不会覆盖已有网页。要切换网页，用接收相同字段的 `ego_navigate`。不提供关闭工具：实测版本的 Ego Lite 在关闭最后一个标签页后会移除专用 Space，导致无法复用。
 - `ego_read` 和 `ego_screenshot` 接收 `tab`；读取返回有限长度的页面文字和可见控件 ID。`ego_scroll` 接收 `tab` 和 `direction`（`up` 或 `down`）。
 - `ego_click` 接收 `tab` 和 `element`（当前页面中非提交按钮的 DOM ID）；`ego_fill` 还接收 `text`（最多 2,048 个 UTF-8 字节）。不开放任意脚本、选择器、原始 CDP 或其他 Space。页面自己的事件处理可能有副作用；外发或提交前必须先由用户确认。
 
 私有状态保存在 `%APPDATA%\robotgo-mcp-ego-space`。`ego_tabs` 会复用身份匹配的 Space。如果 Ego 确认已保存的专用或临时 Space ID 不存在，本次调用可以创建一个独立的临时 Space，结果标注 `space_mode: "temporary"`。重启 RobotGo 后，须先调用 `ego_tabs` 再使用已保存的临时 Space。原专用 Space 的状态不动；被替换的临时身份和待写标记（如有）会归档。不会跨 Space 重放写入。临时 Space 创建结果不明时，`ego_tabs` 只在随机名称、唯一的 agent 所有 ID 和标签读取均通过核验后接回已创建的 Space，不会重试创建。Windows 开机已变化、身份不匹配，或列表无法读取或格式异常时不触发回退；桌面工具仍可用。未确认的写入会保留写锁；不要重试、通过删除状态解锁或用桌面工具重做。回到仅桌面模式时，停止服务并移除 `--ego` 再启动。
-
-### 固定页面 Ego 工具（`--ego-config`）
-
-在同一个已登录的 Windows 桌面账户下运行原生 Ego Lite CLI 和 RobotGo。先准备一个专用页面，审核控件行为，再绑定一个现有的 `agent` 所有的 Ego Space。在本机 Ego CLI 中用 `listTaskSpaces()` 查看 Space ID 和所有权，用该 Space 的 `task.tabs()` 查看标签、target ID 和精确 URL。Ego 工具不提供导航、任意脚本、任意选择器，也不进入 `batch`。绑定页面不是沙箱：只授权行为可信的控件，不授权会提交或外发数据的控件。
-
-在本机保存 JSON 授权文件，把以下示例值换成你在本机核对过的值：
-
-```json
-{
-  "space_id": 5,
-  "label": "p1",
-  "target_id": "fixture-target",
-  "url": "http://127.0.0.1:8080/form",
-  "cli": "C:\\Tools\\Ego\\ego-browser.exe",
-  "controls": [
-    {"name": "input", "id": "q", "operations": ["read", "fill"]},
-    {"name": "apply", "id": "apply", "operations": ["click"]},
-    {"name": "result", "id": "result", "operations": ["read"]}
-  ]
-}
-```
-
-URL 须为规范化的 HTTPS 或回环 HTTP，包含明确路径，不含片段或用户信息。`name` 是客户端使用的逻辑名；`id` 是字面 DOM ID，不是选择器。读取支持 text/search 输入框、textarea 和 output；填写支持可编辑的 text/search 输入框和 textarea；点击仅支持 `button[type=button]`。CLI 必须指向本机固定盘上可信原生程序的**实际绝对路径**，不要使用 `PATH` 别名或重定向路径。
-
-授权文件须由 RobotGo 运行账户拥有，使用受保护的 DACL，不继承权限，也不授权其他普通用户（允许 SYSTEM 和 Administrators）。可在同一账户下运行以下命令，仅给刚创建的授权文件设置当前账户专用权限：
-
-```powershell
-$config = 'C:\RobotGo\ego-binding.json'  # 刚创建的授权文件
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl = [Security.AccessControl.FileSecurity]::new()
-$acl.SetOwner($sid)
-$acl.SetAccessRuleProtection($true, $false)
-$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
-Set-Acl -LiteralPath $config -AclObject $acl
-& "$env:USERPROFILE\bin\robotgo-mcp.exe" --transport http --addr 127.0.0.1:7788 --ego-config $config
-```
-
-继续使用上文的 Bearer token 和 `/mcp` 配置。Ego 不能与 `--dry-run` 同时启用，沿用现有的 `--stop-file` 和 `--audit-log` 设置。
-
-| 工具 | 参数 |
-| --- | --- |
-| `ego_read` | `{}`；成功时返回授权字段的 `values` 和 `observation` |
-| `ego_fill` | `control`、`observation`、`text`（最多 256 个 UTF-8 字节） |
-| `ego_click` | `control`、`observation` |
-
-每次写入前先读。观察凭据 30 秒过期，只能用于一次写入；再次读取会替换旧凭据，页面重载会使旧文档绑定失效。结果状态为 `ok`、`denied`（附 `reason`）或 `outcome_unknown`。遇到 `outcome_unknown` **不要重试，也不要用桌面工具重做**。未启用 STOP 时仍可读取核对，但读取和重启都不会解锁写入。未决标记保存在 `%APPDATA%\robotgo-mcp-ego`；不要通过删除标记来恢复写入。应停止操作，由本机操作者确认实际效果以及是否仍有在途动作；没有远程解锁工具。
-
-创建配置的 STOP 文件可拦截新请求和还未到达动作边界的写入，但不能撤销已经发往浏览器的动作。`ego_action` 审计记录包含阶段、逻辑操作／控件和整数 `duration_ms`，即从进入控制器到该阶段的耗时；不记录页面值、填写文本、凭据或原始 CLI 输出。回滚时先停止候选实例，再不带 `--ego-config` 重启，桌面工具和 `batch` 仍可用。保留未决标记供调查。
 
 ## Authors
 

@@ -28,10 +28,8 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/go-vgo/robotgo/cuse"
-	"github.com/go-vgo/robotgo/cuse/ego"
 	"github.com/go-vgo/robotgo/cuse/guard"
 	"github.com/go-vgo/robotgo/cuse/mcpserver"
 	"github.com/go-vgo/robotgo/cuse/rgdriver"
@@ -72,7 +70,6 @@ type config struct {
 	protectedWindows []string
 	protectedDisable bool
 	pasteThreshold   int
-	ego              *egoBinding
 	egoAuto          bool
 }
 
@@ -84,9 +81,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		return 2
 	}
 
-	var egoRunner ego.Runner
+	var egoRunner egoSpaceRunner
 	var egoState *os.File
-	if cfg.ego != nil || cfg.egoAuto {
+	if cfg.egoAuto {
 		egoRunner, egoState, err = prepareEgo(&cfg, deps)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
@@ -146,23 +143,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 			runErr = errors.New("robotgo-mcp: HTTP transport requires guard gate")
 		} else {
 			if cfg.egoAuto {
-				runner, ok := egoRunner.(interface {
-					Dedicated(ego.Guard) (*ego.DedicatedSpace, error)
-				})
-				if !ok {
-					runErr = errors.New("robotgo-mcp: dedicated Ego Space runner is unavailable")
-				} else {
-					space, err := runner.Dedicated(egoActionGuard{httpGuard, cfg.stopFile})
-					if err == nil {
-						mcpserver.RegisterEgoSpace(rootCtx, server, space)
-					}
-					runErr = err
-				}
-			} else if cfg.ego != nil {
-				controller, err := ego.NewController(cfg.ego.controllerBinding(), egoRunner,
-					egoActionGuard{httpGuard, cfg.stopFile}, ego.ControllerOptions{StateDir: egoState.Name(), ObservationTTL: 30 * time.Second})
+				space, err := egoRunner.Dedicated(egoActionGuard{httpGuard, cfg.stopFile})
 				if err == nil {
-					mcpserver.RegisterEgo(rootCtx, server, controller)
+					mcpserver.RegisterEgoSpace(rootCtx, server, space)
 				}
 				runErr = err
 			}
@@ -261,11 +244,10 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 		protectedWindows: append([]string(nil), cuse.DefaultProtectedWindows...),
 		pasteThreshold:   cuse.DefaultPasteThreshold,
 	}
-	var protectedWindowsFlag, egoConfigPath string
+	var protectedWindowsFlag string
 	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.BoolVar(&cfg.egoAuto, "ego", false, "use a dedicated Ego browser Space (Windows loopback HTTP only)")
-	flags.StringVar(&egoConfigPath, "ego-config", "", "private local Ego authorization file (Windows loopback HTTP only)")
 	flags.StringVar(&cfg.transport, "transport", cfg.transport, "MCP transport: stdio or http")
 	flags.StringVar(&cfg.addr, "addr", cfg.addr, "HTTP listen address (loopback only)")
 	flags.IntVar(&cfg.maxLongEdge, "max-long-edge", cfg.maxLongEdge, "maximum screenshot long edge")
@@ -318,18 +300,9 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 		return config{}, fmt.Errorf("robotgo-mcp: max-long-edge must be between 1 and 2576")
 	}
 	if cfg.egoAuto {
-		if egoConfigPath != "" {
-			return config{}, errors.New("robotgo-mcp: --ego and --ego-config are mutually exclusive")
-		}
 		if err := checkEgoTransport(cfg); err != nil {
 			return config{}, err
 		}
-	} else if egoConfigPath != "" {
-		binding, err := checkEgoStartup(egoConfigPath, cfg)
-		if err != nil {
-			return config{}, err
-		}
-		cfg.ego = &binding
 	}
 	if cfg.stopFile == "" || cfg.auditLog == "" {
 		stateDir, err := stateDirectory(deps)
