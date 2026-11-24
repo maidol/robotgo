@@ -1,0 +1,154 @@
+// Copyright (c) 2016-2026 AtomAI, All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+import { writeFile } from 'node:fs/promises';
+
+const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const ok = values => values === undefined ? {status:'ok'} : {status:'ok', values};
+const denied = {status:'denied'};
+const unknown = {status:'outcome_unknown'};
+const writes = new Set(['open', 'navigate', 'click', 'fill', 'scroll']);
+
+function webURL(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+  } catch { return false; }
+}
+
+// The metadata is from the Ego application, never the page. No lookup or
+// adoption by title is performed, even when the original Space disappears.
+async function requireSpace(id, title) {
+  const hits = (await listTaskSpaces()).filter(s => s.id === id);
+  if (hits.length !== 1 || hits[0].ownership !== 'agent' ||
+      !['name','title','label'].some(k => hits[0][k] === title)) throw new Error('space');
+  return await taskSpace(id);
+}
+
+async function pinnedDocument(page, url) {
+  const frame = async () => {
+    const {frame} = (await page.cdp('Page.getFrameTree')).frameTree ?? {};
+    if (!frame?.id || !frame.loaderId || frame.parentId || frame.url !== url) throw new Error('document');
+    return JSON.stringify([frame.id,frame.loaderId]);
+  };
+  const id = await frame();
+  const {root} = await page.cdp('DOM.getDocument', {depth:0});
+  if (root?.nodeType !== 9 || !Number.isSafeInteger(root.backendNodeId) || root.backendNodeId < 1) throw new Error('document');
+  const {object} = await page.cdp('DOM.resolveNode', {backendNodeId:root.backendNodeId});
+  if (typeof object?.objectId !== 'string' || !object.objectId || await frame() !== id) throw new Error('document');
+  return {objectId:object.objectId, same:async () => await frame() === id};
+}
+
+// This fixed function never evaluates caller code or constructs a selector from
+// caller input. IDs are discovered on the live page, not configured in advance.
+function operate({op, id, text, direction, url}) {
+  if (this !== document || window !== window.top || location.href !== url) return null;
+  if (op === 'read') {
+    const elements = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id]')];
+    return {title: document.title.slice(0,120), text: (document.body?.innerText ?? '').slice(0,1600),
+      controls: elements.filter(el => el.type !== 'password' && el.getClientRects().length).slice(0,12).map(el =>
+        [el.id.slice(0,128), el.tagName, (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0,72)])};
+  }
+  if (op === 'scroll') {
+    window.scrollBy(0, direction === 'up' ? -600 : 600);
+    return 'ok';
+  }
+  const matches = [...document.querySelectorAll('[id]')].filter(el => el.id === id);
+  if (matches.length !== 1) return 'denied';
+  const el = matches[0];
+  if (!el.isConnected || el.ownerDocument !== document || !el.getClientRects().length || el.matches(':disabled')) return 'denied';
+  if (op === 'click') {
+    if (!(el instanceof HTMLButtonElement) || el.type !== 'button') return 'denied';
+    el.click();
+  } else {
+    if (op !== 'fill' || !(el instanceof HTMLTextAreaElement ||
+      (el instanceof HTMLInputElement && ['text','search'].includes(el.type))) || el.readOnly) return 'denied';
+    el.value = text;
+    el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
+    if (el.value !== text) return 'outcome_unknown';
+  }
+  return 'ok';
+}
+
+function chunks(data) {
+  const values = {};
+  let chunk = '';
+  for (const char of data) {
+    if (Buffer.byteLength(chunk + char, 'utf8') > 240) {
+      values[`part_${String(Object.keys(values).length).padStart(2,'0')}`] = chunk;
+      chunk = '';
+      if (Object.keys(values).length === 31) return {...values, truncated:'true'};
+    }
+    chunk += char;
+  }
+  values[`part_${String(Object.keys(values).length).padStart(2,'0')}`] = chunk;
+  return values;
+}
+
+export async function runSpace(p, noStop) {
+  if (!/^[a-f0-9]{32}$/.test(p.nonce) || typeof p.stopPath !== 'string') return denied;
+  const title = 'RobotGo dedicated ' + p.nonce;
+  try { await noStop(p.stopPath); } catch { return denied; }
+  if (p.op === 'create') {
+    try {
+      // Even a same-named Space is never adopted on creation.
+      const spaces = await listTaskSpaces();
+      if (spaces.some(s => ['name','title','label'].some(k => s[k] === title))) return denied;
+      const existingIDs = new Set(spaces.map(s => s.id));
+      await noStop(p.stopPath);
+      const created = await taskSpace(title);
+      if (!Number.isSafeInteger(created.spaceId) || created.spaceId < 1 || existingIDs.has(created.spaceId)) return unknown;
+      await requireSpace(created.spaceId, title);
+      return ok({space_id:String(created.spaceId)});
+    } catch { return unknown; }
+  }
+  if (!Number.isSafeInteger(p.spaceId) || p.spaceId < 1) return denied;
+  let actionStarted = false;
+  try {
+    const task = await requireSpace(p.spaceId, title);
+    if (p.op === 'verify') return ok();
+    const tabs = await task.tabs();
+    if (p.op === 'tabs') return ok(chunks(tabs.slice(0,16).map(t =>
+      JSON.stringify({tab:String(t.label ?? '').slice(0,128),url:String(t.url ?? '').slice(0,256)})).join('\n')));
+    if (p.tab !== 'p1') return denied;
+    const hits = tabs.filter(t => t.label === p.tab);
+    if (hits.length !== 1 || !hits[0].page || !hits[0].targetId) return denied;
+    const tab = hits[0], page = tab.page;
+    const isCurrent = async () => {
+      const current = (await (await requireSpace(p.spaceId,title)).tabs()).filter(t => t.label === p.tab);
+      return current.length === 1 && current[0].targetId === tab.targetId && current[0].url === tab.url;
+    };
+    if (p.op === 'open' || p.op === 'navigate') {
+      // Ego starts this Space with p1. Open may use that default tab, but
+      // must never replace its web page or try to allocate a new label.
+      if (p.op === 'open' && tab.url !== 'chrome://newtab/') return denied;
+      if (!webURL(p.url) || !await isCurrent()) return denied;
+      await noStop(p.stopPath);
+      actionStarted = true;
+      await page.goto(p.url, {timeout:10000});
+      const after = (await (await requireSpace(p.spaceId,title)).tabs()).filter(t => t.label === p.tab);
+      return after.length === 1 && after[0].targetId === tab.targetId && webURL(after[0].url) ? ok() : unknown;
+    }
+    if (!webURL(tab.url)) return denied;
+    if (p.op === 'screenshot') {
+      const shot = await page.cdp('Page.captureScreenshot', {format:'jpeg',quality:65,captureBeyondViewport:false});
+      if (!await isCurrent() || typeof shot?.data !== 'string' || shot.data.length > 2800000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(shot.data)) return denied;
+      await writeFile(new URL('screenshot.jpg', import.meta.url), Buffer.from(shot.data,'base64'), {flag:'wx'});
+      return ok();
+    }
+    if (!['read','click','fill','scroll'].includes(p.op)) return denied;
+    if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
+    const doc = await pinnedDocument(page, tab.url);
+    if (!await doc.same() || !await isCurrent()) return denied;
+    await noStop(p.stopPath);
+    actionStarted = writes.has(p.op);
+    const reply = await page.cdp('Runtime.callFunctionOn', {objectId:doc.objectId,
+      functionDeclaration:operate.toString(), returnByValue:true,
+      arguments:[{value:{op:p.op,id:p.element,text:p.text,direction:p.direction,url:tab.url}}]});
+    if (reply?.exceptionDetails) return actionStarted ? unknown : denied;
+    const value = reply?.result?.value;
+    if (value === 'denied') return denied;
+    if (!await isCurrent() || !await doc.same()) return actionStarted ? unknown : denied;
+    if (p.op === 'read' && value && typeof value === 'object') return ok(chunks(JSON.stringify(value)));
+    return value === 'ok' ? ok() : actionStarted ? unknown : denied;
+  } catch { return actionStarted ? unknown : denied; }
+}

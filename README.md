@@ -804,7 +804,23 @@ This setup assumes the Windows machine is a computer you use every day: you stay
 
 The `${ROBOTGO_MCP_TOKEN}` header expansion follows Claude Code's documented `${VAR}` syntax but has not yet been confirmed end to end with this setup.
 
-### Ego browser tools (Windows HTTP, opt-in)
+### Dedicated Ego Space (Windows HTTP, no configuration file)
+
+Start RobotGo with `--ego` instead of `--ego-config`:
+
+```powershell
+.\robotgo-mcp.exe --transport http --addr 127.0.0.1:7788 --ego
+```
+
+Run Ego Lite and RobotGo in the same signed-in Windows account. The server uses the native `ego-browser.exe` on `PATH` (or the trusted absolute path in `ROBOTGO_EGO_CLI`). It creates a dedicated Space on first use and verifies it on subsequent starts within the same Windows boot. No page, Space, tab, or control authorization file is required. The existing bearer token, STOP and audit settings still apply; `--ego` cannot be combined with `--ego-config` or `--dry-run`.
+
+- `ego_tabs` lists tabs. Browser actions support only Ego's native `tab: "p1"`. Use `ego_open` with `tab` and an HTTP(S) `url` to load the default new tab; it will not overwrite an existing web page. Use `ego_navigate` with the same fields to change the page. No close tool is exposed: closing the last tab removes the Space in the tested Ego Lite version, which prevents reuse.
+- `ego_read` and `ego_screenshot` take `tab`. Read returns bounded text and visible control IDs. `ego_scroll` takes `tab` and `direction` (`up` or `down`).
+- `ego_click` takes `tab` and `element` (a live DOM ID for a non-submit button); `ego_fill` also takes `text` (up to 2,048 UTF-8 bytes). No arbitrary scripts, selectors, raw CDP, or access to other Spaces. Confirm with the user before actions that send or submit data; a page's own handlers can have side effects.
+
+Private state is stored in `%APPDATA%\robotgo-mcp-ego-space`. If the boot has changed or the original Space cannot be verified, startup fails closed. An unconfirmed write keeps a durable write lock; do not retry it, clear the lock by deleting state, or repeat it via a desktop tool. To return to desktop-only mode, stop the server and omit `--ego` on restart.
+
+### Fixed-page Ego tools (`--ego-config`)
 
 Ego is off by default. Run the native Ego Lite CLI and RobotGo in the same signed-in Windows desktop account. Start with a dedicated page whose controls you have reviewed; use an existing `agent`-owned Ego Space. In the local Ego CLI, `listTaskSpaces()` shows the Space ID and ownership, and `task.tabs()` for that Space shows each label, target ID, and exact URL. The tools cannot navigate, run arbitrary scripts or selectors, or be called from `batch`. A bound page is **not** a sandbox: only authorize buttons and input handlers whose effects you trust. Do not authorize controls that submit or send data.
 

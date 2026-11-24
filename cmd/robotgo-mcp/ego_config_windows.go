@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"unsafe"
@@ -32,12 +33,33 @@ func prepareEgo(cfg *config, deps Dependencies) (ego.Runner, *os.File, error) {
 	if err != nil || !localEgoPath(stopPath) {
 		return nil, nil, errors.New("robotgo-mcp: Ego requires a local STOP path")
 	}
-	state, err := openEgoState(filepath.Join(base, "robotgo-mcp-ego"))
+	stateName, cli := "robotgo-mcp-ego", ""
+	if cfg.egoAuto {
+		stateName = "robotgo-mcp-ego-space"
+		if override := deps.Getenv("ROBOTGO_EGO_CLI"); override != "" {
+			cli = override
+		} else {
+			cli, err = exec.LookPath("ego-browser.exe")
+			if err != nil {
+				return nil, nil, errEgoCLI
+			}
+			cli, err = canonicalDiscoveredEgoCLI(cli)
+			if err != nil {
+				return nil, nil, errEgoCLI
+			}
+		}
+		if !isEgoCLI(cli) {
+			return nil, nil, errEgoCLI
+		}
+	} else {
+		cli = cfg.ego.CLI
+	}
+	state, err := openEgoState(filepath.Join(base, stateName))
 	if err != nil {
 		return nil, nil, err
 	}
 	cfg.stopFile = stopPath
-	return ego.WindowsRunner{CLI: filepath.FromSlash(cfg.ego.CLI), StateDir: state.Name(), StopPath: stopPath}, state, nil
+	return ego.WindowsRunner{CLI: filepath.FromSlash(cli), StateDir: state.Name(), StopPath: stopPath}, state, nil
 }
 
 var errEgoState = errors.New("robotgo-mcp: Ego state directory is unavailable or not private")
@@ -89,6 +111,39 @@ func readEgoBinding(path string) (egoBinding, error) {
 		return egoBinding{}, errEgoBinding
 	}
 	return parseEgoBinding(data)
+}
+
+// Resolve a regular PATH entry's ancestor path, but never an executable alias
+// or reparse point. The resulting native executable is validated separately.
+func canonicalDiscoveredEgoCLI(path string) (string, error) {
+	path = filepath.FromSlash(path)
+	if !localEgoPath(path) {
+		return "", errEgoCLI
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", errEgoCLI
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return "", errEgoCLI
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if windows.GetFileInformationByHandle(h, &info) != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+		return "", errEgoCLI
+	}
+	var resolved [32768]uint16
+	n, err := windows.GetFinalPathNameByHandle(h, &resolved[0], uint32(len(resolved)), 0)
+	if err != nil || n >= uint32(len(resolved)) {
+		return "", errEgoCLI
+	}
+	path, ok := strings.CutPrefix(windows.UTF16ToString(resolved[:n]), `\\?\`)
+	if !ok || !localEgoPath(path) {
+		return "", errEgoCLI
+	}
+	return path, nil
 }
 
 func isEgoCLI(path string) bool {

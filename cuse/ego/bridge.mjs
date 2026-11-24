@@ -207,9 +207,14 @@ try {
   claimed = true;
   const p = await load();
   if (!p || Object.getPrototypeOf(p) !== Object.prototype) throw new Error('request');
-  validBinding(p);
-  if (p.op === 'read') result = { status: 'ok', ...await inspect(p) };
-  else if (p.op === 'click' || p.op === 'fill') result = { status: await write(p) };
+  if (p.mode === 'dedicated') {
+    const {runSpace} = await import('./space.mjs');
+    result = await runSpace(p, requireNoStop);
+  } else {
+    validBinding(p);
+    if (p.op === 'read') result = { status: 'ok', ...await inspect(p) };
+    else if (p.op === 'click' || p.op === 'fill') result = { status: await write(p) };
+  }
 } catch {
   // Do not return request contents or raw browser diagnostics.
 } finally {

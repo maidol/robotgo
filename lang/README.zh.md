@@ -747,7 +747,23 @@ HTTP 模式只监听回环地址。`--transport` 默认是 `stdio`，启用 HTTP
 
 header 中的 `${ROBOTGO_MCP_TOKEN}` 展开按 Claude Code 文档里的 `${VAR}` 写法配置，但尚未在这套部署上端到端确认。
 
-### Ego 浏览器工具（Windows HTTP，默认关闭）
+### Ego 专用 Space（Windows HTTP，无需配置文件）
+
+使用 `--ego` 启动，不用传 `--ego-config`：
+
+```powershell
+.\robotgo-mcp.exe --transport http --addr 127.0.0.1:7788 --ego
+```
+
+在同一个已登录的 Windows 账户下运行 Ego Lite 和 RobotGo。服务器从 `PATH` 查找原生 `ego-browser.exe`；也可用 `ROBOTGO_EGO_CLI` 指定可信程序的实际绝对路径。首次启用时自动创建专用 Space，同一次 Windows 开机内再次启动时核对后复用。不需要手填 Space ID、标签页、网址或控件，也不需要授权文件。继续沿用原有的 Bearer token、STOP 和审计设置；`--ego` 不可与 `--ego-config` 或 `--dry-run` 同用。
+
+- `ego_tabs` 列出标签页。页面操作只支持 Ego 的原生标签 `tab: "p1"`。用 `ego_open` 传入 `tab` 和 HTTP(S) `url`，在默认新标签页中加载网页；它不会覆盖已有网页。要切换网页，用接收相同字段的 `ego_navigate`。不提供关闭工具：实测版本的 Ego Lite 在关闭最后一个标签页后会移除专用 Space，导致无法复用。
+- `ego_read` 和 `ego_screenshot` 接收 `tab`；读取返回有限长度的页面文字和可见控件 ID。`ego_scroll` 接收 `tab` 和 `direction`（`up` 或 `down`）。
+- `ego_click` 接收 `tab` 和 `element`（当前页面中非提交按钮的 DOM ID）；`ego_fill` 还接收 `text`（最多 2,048 个 UTF-8 字节）。不开放任意脚本、选择器、原始 CDP 或其他 Space。页面自己的事件处理可能有副作用；外发或提交前必须先由用户确认。
+
+私有状态保存在 `%APPDATA%\robotgo-mcp-ego-space`。Windows 开机已变化或无法核对原 Space 时，启动会拒绝。未确认的写入会保留写锁；不要重试、通过删除状态解锁或用桌面工具重做。回到仅桌面模式时，停止服务并移除 `--ego` 再启动。
+
+### 固定页面 Ego 工具（`--ego-config`）
 
 在同一个已登录的 Windows 桌面账户下运行原生 Ego Lite CLI 和 RobotGo。先准备一个专用页面，审核控件行为，再绑定一个现有的 `agent` 所有的 Ego Space。在本机 Ego CLI 中用 `listTaskSpaces()` 查看 Space ID 和所有权，用该 Space 的 `task.tabs()` 查看标签、target ID 和精确 URL。Ego 工具不提供导航、任意脚本、任意选择器，也不进入 `batch`。绑定页面不是沙箱：只授权行为可信的控件，不授权会提交或外发数据的控件。
 

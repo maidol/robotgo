@@ -21,6 +21,36 @@ import (
 	"testing"
 )
 
+func TestEgoAutoStartupIsExplicitAndKeepsGuards(t *testing.T) {
+	deps := completeDependencies(Dependencies{Getenv: func(name string) string {
+		if name == "ROBOTGO_MCP_TOKEN" {
+			return httpTestToken
+		}
+		return ""
+	}})
+	base := []string{"--stop-file", "stop", "--audit-log", "audit"}
+	parse := func(args ...string) (config, error) {
+		return parseConfig(append(append([]string{}, base...), args...), deps)
+	}
+	if cfg, err := parse("--ego=false"); err != nil || cfg.egoAuto || cfg.ego != nil {
+		t.Fatalf("disabled Ego: %v", err)
+	}
+	for _, args := range [][]string{{"--ego"}, {"--ego", "--transport=http", "--addr=0.0.0.0:7788"},
+		{"--ego", "--ego-config=other.json"}, {"--ego", "--transport=http", "--dry-run"}} {
+		if _, err := parse(args...); err == nil {
+			t.Errorf("allowed incompatible Ego startup: %v", args)
+		}
+	}
+	cfg, err := parse("--ego", "--transport=http", "--addr=127.0.0.1:0")
+	if runtime.GOOS == "windows" {
+		if err != nil || !cfg.egoAuto || cfg.ego != nil {
+			t.Fatalf("Windows opt-in requires no binding file: %v", err)
+		}
+	} else if err == nil {
+		t.Fatal("enabled automatic Ego on a non-Windows build")
+	}
+}
+
 func TestEgoStartupRequiresWindowsHTTPAndValidBinding(t *testing.T) {
 	deps := Dependencies{
 		Getenv: func(name string) string {

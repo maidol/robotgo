@@ -1,0 +1,92 @@
+// Copyright (c) 2016-2026 AtomAI, All rights reserved.
+//
+// See the COPYRIGHT file in the top-level directory of this distribution and at
+// https://github.com/go-vgo/robotgo/blob/master/LICENSE
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0>
+// This file may not be copied, modified, or distributed
+// except according to those terms.
+
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/go-vgo/robotgo/cuse/ego"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// RegisterEgoSpace registers browser tools only on the opted-in HTTP server.
+func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.DedicatedSpace) {
+	for _, spec := range []struct {
+		op, description string
+		fields          []string
+	}{
+		{"tabs", "List tabs in the dedicated Ego Space.", nil},
+		{"open", "Open an HTTP(S) page in the dedicated Space's default new tab (tab=p1). Use ego_navigate if p1 already contains a web page.", []string{"tab", "url"}},
+		{"navigate", "Navigate the existing p1 tab in the dedicated Ego Space to an HTTP(S) page.", []string{"tab", "url"}},
+		{"read", "Read bounded visible text and discover control IDs in one Ego tab.", []string{"tab"}},
+		{"screenshot", "Return a viewport screenshot of one Ego tab.", []string{"tab"}},
+		{"scroll", "Scroll one Ego tab up or down.", []string{"tab", "direction"}},
+		{"click", "Click a visible non-submit button by its live DOM ID. Obtain confirmation before any action that sends or submits data.", []string{"tab", "element"}},
+		{"fill", "Fill a visible text field by its live DOM ID without submitting it.", []string{"tab", "element", "text"}},
+	} {
+		props := make(map[string]any, len(spec.fields))
+		for _, field := range spec.fields {
+			props[field] = stringSchema()
+		}
+		schema := objectSchema(props, spec.fields...)
+		server.AddTool(&mcp.Tool{Name: "ego_" + spec.op, Description: spec.description, InputSchema: schema}, func(ctx context.Context, call *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			var raw map[string]json.RawMessage
+			b := call.Params.Arguments
+			if len(b) == 0 && len(spec.fields) == 0 {
+				b = []byte(`{}`)
+			}
+			var req ego.SpaceRequest
+			if len(b) > 8192 || json.Unmarshal(b, &raw) != nil || raw == nil || validateArguments(schema, raw) != nil || json.Unmarshal(b, &req) != nil {
+				return toolError(errors.New("invalid Ego Space tool arguments")), nil
+			}
+			req.Op = spec.op
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(root, cancel)
+			defer stop()
+			if root.Err() != nil {
+				cancel()
+			}
+			r := space.Call(ctx, req)
+			var data strings.Builder
+			for i := 0; i < 32; i++ {
+				part, ok := r.Values[fmt.Sprintf("part_%02d", i)]
+				if !ok {
+					break
+				}
+				data.WriteString(part)
+			}
+			body := map[string]any{"status": r.Status}
+			if r.Reason != "" {
+				body["reason"] = r.Reason
+			}
+			if r.Values != nil {
+				body["data"] = data.String()
+			}
+			if r.Values["truncated"] == "true" {
+				body["truncated"] = true
+			}
+			text, err := json.Marshal(body)
+			if err != nil {
+				return nil, err
+			}
+			content := []mcp.Content{&mcp.TextContent{Text: string(text)}}
+			if len(r.Image) != 0 {
+				content = append(content, &mcp.ImageContent{Data: r.Image, MIMEType: "image/jpeg"})
+			}
+			return &mcp.CallToolResult{IsError: r.Status != "ok", StructuredContent: body, Content: content}, nil
+		})
+	}
+}

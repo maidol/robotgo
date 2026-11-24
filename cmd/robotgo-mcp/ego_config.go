@@ -87,14 +87,21 @@ type egoControl struct {
 	Operations []string
 }
 
-func checkEgoStartup(path string, cfg config) (egoBinding, error) {
+func checkEgoTransport(cfg config) error {
 	host, port, err := net.SplitHostPort(cfg.addr)
 	if runtime.GOOS != "windows" || cfg.transport != "http" || err != nil ||
 		(host != "localhost" && !net.ParseIP(host).IsLoopback()) || !egoPort(port, true) {
-		return egoBinding{}, errors.New("robotgo-mcp: Ego requires Windows loopback HTTP")
+		return errors.New("robotgo-mcp: Ego requires Windows loopback HTTP")
 	}
 	if cfg.dryRun {
-		return egoBinding{}, errors.New("robotgo-mcp: Ego cannot be enabled with --dry-run")
+		return errors.New("robotgo-mcp: Ego cannot be enabled with --dry-run")
+	}
+	return nil
+}
+
+func checkEgoStartup(path string, cfg config) (egoBinding, error) {
+	if err := checkEgoTransport(cfg); err != nil {
+		return egoBinding{}, err
 	}
 	binding, err := readEgoBinding(path)
 	if err != nil {

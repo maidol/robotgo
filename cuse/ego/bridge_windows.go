@@ -85,6 +85,10 @@ func runFixedBridgeWrite(ctx context.Context, exe, parent, stopPath string, page
 }
 
 func runFixedBridge(ctx context.Context, exe, parent string, stage func(string) error) (record bridgeRecord, err error) {
+	return runFixedBridgeWithOutput(ctx, exe, parent, stage, nil)
+}
+
+func runFixedBridgeWithOutput(ctx context.Context, exe, parent string, stage func(string) error, output func(string, bridgeRecord) error) (record bridgeRecord, err error) {
 	dir, err := newPrivateBridgeDir(parent)
 	if err != nil {
 		return bridgeRecord{}, err
@@ -108,6 +112,11 @@ func runFixedBridge(ctx context.Context, exe, parent string, stage func(string) 
 	for _, name := range []string{"request.json", "inflight.json"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 			return bridgeRecord{}, errBridgeRequest
+		}
+	}
+	if output != nil {
+		if err := output(dir, record); err != nil {
+			return bridgeRecord{}, err
 		}
 	}
 	return record, nil
