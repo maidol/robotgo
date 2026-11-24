@@ -285,30 +285,20 @@ const maxBatchActions = 20
 // maxBatchWait caps the summed wait duration of one batch call.
 const maxBatchWait = 30 * time.Second
 
-// batchItemSchema is one flat object: action names every single tool, and every
-// single-tool argument is an optional property. No oneOf, anyOf or type unions.
-func batchItemSchema() map[string]any {
-	names := make([]string, 0, len(toolSpecs))
-	properties := map[string]any{}
-	for _, spec := range toolSpecs {
-		names = append(names, spec.name)
-		for key, value := range spec.schema["properties"].(map[string]any) {
-			properties[key] = value
-		}
-	}
-	properties["action"] = map[string]any{"type": "string", "enum": names}
-	return objectSchema(properties, "action")
-}
-
 func batchSchema() map[string]any {
+	// Some clients make every advertised item property required, even when
+	// the schema marks it optional. Keep action-specific fields inside JSON.
 	return objectSchema(map[string]any{
-		"actions": map[string]any{"type": "array", "items": batchItemSchema(), "minItems": 1, "maxItems": maxBatchActions},
-	}, "actions")
+		"actions_json": map[string]any{
+			"type":        "string",
+			"description": `A JSON array of 1–20 action objects. For each item use "action" for the desktop tool name and include only its arguments, e.g. [{"action":"wait","duration":0},{"action":"cursor_position"}]. Screenshot or zoom must be last.`,
+		},
+	}, "actions_json")
 }
 
 // translateBatchItem validates one batch item with the same rules as the
-// single tool of that name, including the key repeat cap from handleTool.
-func translateBatchItem(raw json.RawMessage) (string, cuse.Action, error) {
+// single tool, after allowing empty placeholders only for the legacy format.
+func translateBatchItem(raw json.RawMessage, legacy bool) (string, cuse.Action, error) {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
 		return "", cuse.Action{}, errors.New("mcpserver: each batch item must be an object")
@@ -318,6 +308,20 @@ func translateBatchItem(raw json.RawMessage) (string, cuse.Action, error) {
 		return "", cuse.Action{}, errors.New(`mcpserver: each batch item needs a string "action"`)
 	}
 	delete(args, "action")
+	if spec, ok := toolSpecByName(name); legacy && ok {
+		properties := spec.schema["properties"].(map[string]any)
+		for key, value := range args {
+			if _, ok := properties[key]; ok || !isEmptyBatchPlaceholder(value) {
+				continue
+			}
+			for _, other := range toolSpecs {
+				if _, ok := other.schema["properties"].(map[string]any)[key]; ok {
+					delete(args, key)
+					break
+				}
+			}
+		}
+	}
 	rest, err := json.Marshal(args)
 	if err != nil {
 		return name, cuse.Action{}, err
@@ -330,6 +334,30 @@ func translateBatchItem(raw json.RawMessage) (string, cuse.Action, error) {
 		return name, cuse.Action{}, errors.New("mcpserver: repeat must not exceed 100")
 	}
 	return name, action, nil
+}
+
+func isEmptyBatchPlaceholder(raw json.RawMessage) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return false
+	}
+	switch value := value.(type) {
+	case nil:
+		return true
+	case string:
+		return value == ""
+	case json.Number:
+		number, err := value.Float64()
+		return err == nil && number == 0
+	case []any:
+		return len(value) == 0
+	case map[string]any:
+		return len(value) == 0
+	default:
+		return false
+	}
 }
 
 func toolSpecByName(name string) (toolSpec, bool) {
@@ -370,25 +398,47 @@ func handleTool(callCtx, rootCtx context.Context, executor Executor, spec toolSp
 }
 
 func handleBatch(callCtx, rootCtx context.Context, executor Executor, raw json.RawMessage) (*mcp.CallToolResult, error) {
-	var input struct {
-		Actions []json.RawMessage `json:"actions"`
+	var input map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &input); err != nil || input == nil {
+		return toolError(errors.New("mcpserver: batch arguments must be an object")), nil
 	}
-	if err := json.Unmarshal(raw, &input); err != nil || len(input.Actions) == 0 {
-		return toolError(errors.New("mcpserver: actions must be a non-empty array")), nil
+	legacyArray, legacy := input["actions"]
+	encoded, current := input["actions_json"]
+	if legacy == current {
+		return toolError(errors.New("mcpserver: provide exactly one of actions_json or actions")), nil
 	}
-	if len(input.Actions) > maxBatchActions {
+	for key := range input {
+		if key != "actions" && key != "actions_json" {
+			return toolError(fmt.Errorf("mcpserver: unexpected argument %q", key)), nil
+		}
+	}
+	var items []json.RawMessage
+	if legacy {
+		if err := json.Unmarshal(legacyArray, &items); err != nil || len(items) == 0 {
+			return toolError(errors.New("mcpserver: actions must be a non-empty array")), nil
+		}
+	} else {
+		var text *string
+		if err := json.Unmarshal(encoded, &text); err != nil || text == nil {
+			return toolError(errors.New("mcpserver: actions_json must be a string")), nil
+		}
+		if err := json.Unmarshal([]byte(*text), &items); err != nil || len(items) == 0 {
+			return toolError(errors.New("mcpserver: actions_json must encode a non-empty array")), nil
+		}
+	}
+	if len(items) > maxBatchActions {
 		return toolError(fmt.Errorf("mcpserver: batch exceeds %d actions", maxBatchActions)), nil
 	}
 
-	actions := make([]cuse.Action, len(input.Actions))
-	names := make([]string, len(input.Actions))
+	actions := make([]cuse.Action, len(items))
+	names := make([]string, len(items))
 	var totalWait time.Duration
-	for i, rawItem := range input.Actions {
-		name, action, err := translateBatchItem(rawItem)
+	for i, rawItem := range items {
+		name, action, err := translateBatchItem(rawItem, legacy)
 		if err != nil {
 			return toolError(fmt.Errorf("batch item %d: %w", i+1, err)), nil
 		}
-		if (name == "screenshot" || name == "zoom") && i != len(input.Actions)-1 {
+		if (name == "screenshot" || name == "zoom") && i != len(items)-1 {
 			return toolError(fmt.Errorf("batch item %d: %s can only be the last action in a batch", i+1, name)), nil
 		}
 		if name == "wait" {

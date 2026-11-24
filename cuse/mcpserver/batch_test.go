@@ -299,6 +299,57 @@ func TestBatchSchemaHasNoUnions(t *testing.T) {
 	}
 
 	checkNoUnions(batchTool.InputSchema, "root")
+	schema := batchTool.InputSchema.(map[string]any)
+	properties := schema["properties"].(map[string]any)
+	param, _ := properties["actions_json"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	if len(properties) != 1 || param["type"] != "string" || len(required) != 1 || required[0] != "actions_json" {
+		t.Fatalf("want only a required actions_json string in tools/list, got %#v", schema)
+	}
+}
+
+func TestBatchActionsJSON(t *testing.T) {
+	driver := &testDriver{}
+	m := newTestMCP(t, newTestExecutor(t, driver, &testGate{}))
+	defer m.cleanup()
+
+	result := callTool(t, m, "batch", map[string]any{
+		"actions_json": `[{"action":"cursor_position"},{"action":"wait","duration":0}]`,
+	})
+	if result.IsError || len(result.Content) != 2 {
+		t.Fatalf("want two successful actions, got error=%v content=%v", result.IsError, result.Content)
+	}
+	for i, want := range []string{"action 1 (cursor_position):", "action 2 (wait):"} {
+		if text := result.Content[i].(*mcp.TextContent).Text; !strings.HasPrefix(text, want) {
+			t.Fatalf("result %d: want prefix %q, got %q", i, want, text)
+		}
+	}
+}
+
+func TestBatchActionsJSONRejectsInvalidInputBeforeExecution(t *testing.T) {
+	driver := &testDriver{}
+	m := newTestMCP(t, newTestExecutor(t, driver, &testGate{}))
+	defer m.cleanup()
+
+	const first = `[{"action":"left_click","coordinate":[500,180]},`
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"invalid JSON", map[string]any{"actions_json": first}, "actions_json must encode a non-empty array"},
+		{"wrong parameter type", map[string]any{"actions_json": []any{}}, "actions_json must be a string"},
+		{"both formats", map[string]any{"actions_json": `[{"action":"cursor_position"}]`, "actions": []map[string]any{{"action": "left_click"}}}, "provide exactly one"},
+		{"unexpected parameter", map[string]any{"actions_json": first + `{"action":"cursor_position","duration":0}]`}, `batch item 2: mcpserver: unexpected argument "duration"`},
+		{"missing required parameter", map[string]any{"actions_json": first + `{"action":"key"}]`}, `batch item 2: mcpserver: missing required argument "text"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := callTool(t, m, "batch", tc.args)
+			if !result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, tc.want) || driver.inputCalls != 0 {
+				t.Fatalf("want %q and no input; got error=%v content=%v inputs=%d", tc.want, result.IsError, result.Content, driver.inputCalls)
+			}
+		})
+	}
 }
 
 type fakeTestDriver struct {
@@ -330,5 +381,58 @@ func TestBatchWaitExactly30SecondsPassesTheCap(t *testing.T) {
 	text := result.Content[0].(*mcp.TextContent).Text
 	if !result.IsError || !strings.HasPrefix(text, "batch item 2: ") || driver.inputCalls != 0 {
 		t.Fatalf("want rejection at item 2 (30s wait is within the cap), got IsError=%v text=%q inputs=%d", result.IsError, text, driver.inputCalls)
+	}
+}
+
+func TestBatchAcceptsEmptyCrossToolPlaceholder(t *testing.T) {
+	driver := &testDriver{}
+	m := newTestMCP(t, newTestExecutor(t, driver, &testGate{}))
+	defer m.cleanup()
+
+	result := callTool(t, m, "batch", map[string]any{"actions": []map[string]any{
+		{"action": "cursor_position", "duration": 0},
+	}})
+	if result.IsError {
+		t.Fatalf("expected empty placeholder from flat schema to be ignored, got: %s", result.Content[0].(*mcp.TextContent).Text)
+	}
+}
+
+func TestBatchRejectsNonEmptyCrossToolPlaceholderBeforeExecution(t *testing.T) {
+	driver := &testDriver{}
+	m := newTestMCP(t, newTestExecutor(t, driver, &testGate{}))
+	defer m.cleanup()
+
+	result := callTool(t, m, "batch", map[string]any{"actions": []map[string]any{
+		{"action": "left_click", "coordinate": []int{500, 180}},
+		{"action": "cursor_position", "duration": 1},
+	}})
+	if !result.IsError {
+		t.Fatal("expected non-empty cross-tool argument to be rejected")
+	}
+	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, `unexpected argument "duration"`) {
+		t.Fatalf("expected duration argument error, got: %s", text)
+	}
+	if driver.inputCalls != 0 {
+		t.Fatalf("driver was called %d times before batch validation completed", driver.inputCalls)
+	}
+}
+
+func TestBatchRejectsUnknownEmptyArgumentBeforeExecution(t *testing.T) {
+	driver := &testDriver{}
+	m := newTestMCP(t, newTestExecutor(t, driver, &testGate{}))
+	defer m.cleanup()
+
+	result := callTool(t, m, "batch", map[string]any{"actions": []map[string]any{
+		{"action": "left_click", "coordinate": []int{500, 180}},
+		{"action": "cursor_position", "unknown": ""},
+	}})
+	if !result.IsError {
+		t.Fatal("expected unknown argument to be rejected")
+	}
+	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, `unexpected argument "unknown"`) {
+		t.Fatalf("expected unknown argument error, got: %s", text)
+	}
+	if driver.inputCalls != 0 {
+		t.Fatalf("driver was called %d times before batch validation completed", driver.inputCalls)
 	}
 }

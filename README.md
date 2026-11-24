@@ -683,15 +683,11 @@ Override paths with `--stop-file PATH` or `--audit-log PATH`, or set `ROBOTGO_MC
 
 ```json
 {
-  "actions": [
-    {"action": "left_click", "coordinate": [500, 180]},
-    {"action": "type", "text": "hello world"},
-    {"action": "key", "text": "enter"},
-    {"action": "wait", "duration": 2},
-    {"action": "screenshot"}
-  ]
+  "actions_json": "[{\"action\":\"left_click\",\"coordinate\":[500,180]},{\"action\":\"type\",\"text\":\"hello world\"},{\"action\":\"key\",\"text\":\"enter\"},{\"action\":\"wait\",\"duration\":2},{\"action\":\"screenshot\"}]"
 }
 ```
+
+New clients should use `actions_json`, a JSON-encoded array. The server still accepts the legacy `actions` array, but a request must use exactly one of the two formats.
 
 - **Execution Limits**:
   - Maximum **20 actions** per batch.
