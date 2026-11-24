@@ -27,7 +27,7 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 		op, description string
 		fields          []string
 	}{
-		{"tabs", "List tabs in the dedicated Ego Space.", nil},
+		{"tabs", "List tabs in the active Ego Space, or create an isolated temporary Space if the saved Space is confirmed missing.", nil},
 		{"open", "Open an HTTP(S) page in the dedicated Space's default new tab (tab=p1). Use ego_navigate if p1 already contains a web page.", []string{"tab", "url"}},
 		{"navigate", "Navigate the existing p1 tab in the dedicated Ego Space to an HTTP(S) page.", []string{"tab", "url"}},
 		{"read", "Read bounded visible text and discover control IDs in one Ego tab.", []string{"tab"}},
@@ -69,6 +69,9 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 				data.WriteString(part)
 			}
 			body := map[string]any{"status": r.Status}
+			if r.SpaceMode != "" {
+				body["space_mode"] = r.SpaceMode
+			}
 			if r.Reason != "" {
 				body["reason"] = r.Reason
 			}

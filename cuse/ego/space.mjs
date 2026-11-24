@@ -15,13 +15,45 @@ function webURL(value) {
   } catch { return false; }
 }
 
-// The metadata is from the Ego application, never the page. No lookup or
-// adoption by title is performed, even when the original Space disappears.
-async function requireSpace(id, title) {
-  const hits = (await listTaskSpaces()).filter(s => s.id === id);
+// Space metadata comes from Ego, never from a page. Recovery uses the
+// persisted random title to find a candidate and opens it only by numeric ID.
+class SpaceFailure extends Error {}
+
+async function spaceRegistry() {
+  let spaces;
+  try { spaces = await listTaskSpaces(); }
+  catch { throw new SpaceFailure('registry_unavailable'); }
+  if (!Array.isArray(spaces)) throw new SpaceFailure('registry_not_array');
+  // Report shape only. An unrecognized row is not evidence of absence.
+  for (const space of spaces) {
+    const id = space?.id;
+    // Nonpositive integer IDs cannot match any persisted RobotGo identity.
+    if (Number.isSafeInteger(id)) continue;
+    if (id == null) throw new SpaceFailure('registry_id_missing');
+    if (typeof id === 'number') throw new SpaceFailure('registry_id_invalid_number');
+    if (typeof id === 'string' && /^[1-9][0-9]{0,15}$/.test(id) && Number.isSafeInteger(Number(id)))
+      throw new SpaceFailure('registry_id_decimal_string');
+    throw new SpaceFailure('registry_id_other');
+  }
+  return spaces;
+}
+
+async function findSpace(id, title) {
+  const hits = (await spaceRegistry()).filter(s => s.id === id);
+  if (hits.length === 0) return null;
   if (hits.length !== 1 || hits[0].ownership !== 'agent' ||
-      !['name','title','label'].some(k => hits[0][k] === title)) throw new Error('space');
-  return await taskSpace(id);
+      !['name','title','label'].some(k => hits[0][k] === title)) throw new SpaceFailure('identity_mismatch');
+  let task;
+  try { task = await taskSpace(id); }
+  catch { throw new SpaceFailure('space_lookup_failed'); }
+  if (task?.spaceId !== id) throw new SpaceFailure('space_lookup_mismatch');
+  return task;
+}
+
+async function requireSpace(id, title) {
+  const task = await findSpace(id, title);
+  if (task === null) throw new Error('space');
+  return task;
 }
 
 async function pinnedDocument(page, url) {
@@ -87,28 +119,54 @@ function chunks(data) {
 export async function runSpace(p, noStop) {
   if (!/^[a-f0-9]{32}$/.test(p.nonce) || typeof p.stopPath !== 'string') return denied;
   const title = 'RobotGo dedicated ' + p.nonce;
-  try { await noStop(p.stopPath); } catch { return denied; }
+  const inspect = p.op === 'verify' || p.op === 'tabs' || p.op === 'recover';
+  const fail = reason => inspect ? ok({space_failure:reason}) : denied;
+  try { await noStop(p.stopPath); } catch { return fail('guard'); }
   if (p.op === 'create') {
     try {
       // Even a same-named Space is never adopted on creation.
-      const spaces = await listTaskSpaces();
+      const spaces = await spaceRegistry();
       if (spaces.some(s => ['name','title','label'].some(k => s[k] === title))) return denied;
       const existingIDs = new Set(spaces.map(s => s.id));
+      if (existingIDs.has(p.retiredSpaceId ?? p.excludedSpaceId)) return denied;
       await noStop(p.stopPath);
       const created = await taskSpace(title);
-      if (!Number.isSafeInteger(created.spaceId) || created.spaceId < 1 || existingIDs.has(created.spaceId)) return unknown;
+      if (!Number.isSafeInteger(created.spaceId) || created.spaceId < 1 || existingIDs.has(created.spaceId) ||
+          created.spaceId === p.excludedSpaceId) return unknown;
       await requireSpace(created.spaceId, title);
       return ok({space_id:String(created.spaceId)});
     } catch { return unknown; }
   }
+  if (p.op === 'recover') {
+    if (p.spaceId !== 0) return denied;
+    try {
+      const hits = (await spaceRegistry()).filter(s => ['name','title','label'].some(k => s[k] === title));
+      if (hits.length === 0) return fail('recovery_unconfirmed');
+      const {id} = hits[0];
+      if (hits.length !== 1 || hits[0].ownership !== 'agent' || id < 1 || id === p.excludedSpaceId)
+        return fail('identity_mismatch');
+      const task = await findSpace(id, title);
+      if (task === null) return fail('recovery_unconfirmed');
+      try {
+        if (!Array.isArray(await task.tabs())) return fail('tabs_unavailable');
+      } catch { return fail('tabs_unavailable'); }
+      return ok({space_id:String(id)});
+    } catch (err) { return err instanceof SpaceFailure ? fail(err.message) : denied; }
+  }
   if (!Number.isSafeInteger(p.spaceId) || p.spaceId < 1) return denied;
   let actionStarted = false;
   try {
-    const task = await requireSpace(p.spaceId, title);
+    const task = await findSpace(p.spaceId, title);
+    if (task === null) return inspect ? ok({space_absent:'true'}) : denied;
     if (p.op === 'verify') return ok();
+    if (p.op === 'tabs') {
+      try {
+        const tabs = await task.tabs();
+        return ok(chunks(tabs.slice(0,16).map(t =>
+          JSON.stringify({tab:String(t.label ?? '').slice(0,128),url:String(t.url ?? '').slice(0,256)})).join('\n')));
+      } catch { return fail('tabs_unavailable'); }
+    }
     const tabs = await task.tabs();
-    if (p.op === 'tabs') return ok(chunks(tabs.slice(0,16).map(t =>
-      JSON.stringify({tab:String(t.label ?? '').slice(0,128),url:String(t.url ?? '').slice(0,256)})).join('\n')));
     if (p.tab !== 'p1') return denied;
     const hits = tabs.filter(t => t.label === p.tab);
     if (hits.length !== 1 || !hits[0].page || !hits[0].targetId) return denied;
@@ -150,5 +208,8 @@ export async function runSpace(p, noStop) {
     if (!await isCurrent() || !await doc.same()) return actionStarted ? unknown : denied;
     if (p.op === 'read' && value && typeof value === 'object') return ok(chunks(JSON.stringify(value)));
     return value === 'ok' ? ok() : actionStarted ? unknown : denied;
-  } catch { return actionStarted ? unknown : denied; }
+  } catch (err) {
+    if (inspect && err instanceof SpaceFailure) return fail(err.message);
+    return actionStarted ? unknown : denied;
+  }
 }

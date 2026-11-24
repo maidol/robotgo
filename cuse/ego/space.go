@@ -26,7 +26,36 @@ import (
 )
 
 const identityFile = "space.json"
+const temporaryIdentityFile = "space-temporary.json"
+const temporaryPendingFile = "ego-temporary-write-pending"
 const maxSpaceID = 1<<53 - 1
+
+var errSpaceAbsent = errors.New("ego: Space is absent from the Ego registry")
+
+func spaceAbsent(reply SpaceResult) bool {
+	return reply.Status == "ok" && len(reply.Values) == 1 && reply.Values["space_absent"] == "true"
+}
+
+type spaceLookupFailure string
+
+func (e spaceLookupFailure) Error() string { return string(e) }
+
+// Only fixed Space inspection operations can supply a lookup diagnostic. Never
+// forward an arbitrary process or browser error to the MCP client.
+func lookupFailure(reply SpaceResult) spaceLookupFailure {
+	if _, ok := reply.Values["space_failure"]; !ok {
+		return ""
+	}
+	if reply.Status == "ok" && len(reply.Values) == 1 {
+		switch reason := reply.Values["space_failure"]; reason {
+		case "guard", "registry_unavailable", "registry_not_array", "registry_id_missing",
+			"registry_id_invalid_number", "registry_id_decimal_string", "recovery_unconfirmed",
+			"registry_id_other", "identity_mismatch", "space_lookup_failed", "space_lookup_mismatch", "tabs_unavailable":
+			return spaceLookupFailure(reason)
+		}
+	}
+	return "bridge_protocol"
+}
 
 // SpaceRequest contains only parameters for fixed browser operations.
 type SpaceRequest struct {
@@ -40,6 +69,7 @@ type SpaceRequest struct {
 
 type SpaceResult struct {
 	Status, Reason string
+	SpaceMode      string
 	Values         map[string]string
 	Image          []byte
 }
@@ -53,7 +83,9 @@ type spaceIdentity struct {
 type spacePacket struct {
 	SpaceRequest
 	spaceIdentity
-	StopPath string `json:"stopPath,omitempty"`
+	StopPath        string `json:"stopPath,omitempty"`
+	ExcludedSpaceID uint64 `json:"excludedSpaceId,omitempty"`
+	RetiredSpaceID  uint64 `json:"retiredSpaceId,omitempty"`
 }
 
 type spaceRunner func(context.Context, spacePacket) (SpaceResult, error)
@@ -61,12 +93,14 @@ type spaceRunner func(context.Context, spacePacket) (SpaceResult, error)
 // DedicatedSpace serializes access to one browser-owned Space and the durable
 // pending marker shared by instances using the same local state directory.
 type DedicatedSpace struct {
-	mu       sync.Mutex
-	dir      string
-	boot     string
-	identity spaceIdentity
-	guard    Guard
-	run      spaceRunner
+	mu             sync.Mutex
+	dir            string
+	boot           string
+	identity       spaceIdentity
+	temporary      bool
+	temporaryReady bool
+	guard          Guard
+	run            spaceRunner
 }
 
 func newDedicatedSpace(dir, boot string, guard Guard, run spaceRunner) *DedicatedSpace {
@@ -82,44 +116,78 @@ func openDedicatedSpace(ctx context.Context, dir, boot string, guard Guard, run 
 	defer done()
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	if err := s.initialize(ctx, root); err != nil {
+	if err := s.initialize(ctx, root, false, true, false); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
 // initialize creates or verifies the Space while the caller holds the state lease.
-func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root) error {
-	existing, err := readSpaceIdentity(root)
+func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporary, create, retire bool) error {
+	identity, next, pending, audit := identityFile, "space-next.json", pendingFile, "create_space"
+	if temporary {
+		identity, next, pending, audit = temporaryIdentityFile, "space-temporary-next.json", temporaryPendingFile, "create_temporary_space"
+	}
+	existing, err := readSpaceIdentity(root, identity)
+	if retire && (!temporary || err != nil || existing.ID == 0 || existing.Boot != s.boot) {
+		return errors.New("ego: cannot retire the current Space identity")
+	}
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-		if _, err := root.Lstat(pendingFile); !errors.Is(err, os.ErrNotExist) {
+	case retire, errors.Is(err, os.ErrNotExist) && create:
+		var excluded uint64
+		if temporary {
+			primary, err := readSpaceIdentity(root, identityFile)
+			if err != nil || primary.ID == 0 || primary.Boot != s.boot {
+				return errors.New("ego: cannot confirm the original Space identity")
+			}
+			excluded = primary.ID
+		}
+		pendingInfo, pendingErr := root.Lstat(pending)
+		hasPending := pendingErr == nil
+		if !errors.Is(pendingErr, os.ErrNotExist) && (!retire || !hasPending || !pendingInfo.Mode().IsRegular()) {
 			return errors.New("ego: dedicated Space has unresolved state")
 		}
-		if !s.allowed(ctx) || s.guard.Record("before_write", "create_space", "", 0) != nil || !s.allowed(ctx) {
+		if !s.allowed(ctx) || s.guard.Record("before_write", audit, "", 0) != nil || !s.allowed(ctx) {
 			return errors.New("ego: dedicated Space creation blocked by guard")
 		}
 		var nonce [16]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
 			return err
 		}
+		old := existing
 		existing = spaceIdentity{Boot: s.boot, Nonce: hex.EncodeToString(nonce[:])}
 		// A crash or timeout leaves an intent, never permission to create again.
-		if err := saveSpaceIdentity(root, "", existing); err != nil {
+		if retire {
+			if err := saveSpaceIdentity(root, "space-temporary-retired-"+old.Nonce+".json", "", old); err != nil {
+				return err
+			}
+			if err := saveSpaceIdentity(root, next, identity, existing); err != nil {
+				return err
+			}
+			// Leave the old marker active until the new intent blocks all calls.
+			if hasPending {
+				if err := root.Rename(pending, pending+"-"+old.Nonce); err != nil {
+					return err
+				}
+			}
+		} else if err := saveSpaceIdentity(root, identity, "", existing); err != nil {
 			return err
 		}
+		if !s.allowed(ctx) {
+			return errors.New("ego: dedicated Space creation blocked by guard")
+		}
 		started := time.Now()
-		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing})
+		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing, ExcludedSpaceID: excluded, RetiredSpaceID: old.ID})
 		id, parseErr := strconv.ParseUint(reply.Values["space_id"], 10, 64)
-		if err != nil || ctx.Err() != nil || reply.Status != "ok" || parseErr != nil || id == 0 || id > maxSpaceID {
-			_ = s.guard.Record("outcome_unknown", "create_space", "", time.Since(started))
+		if err != nil || ctx.Err() != nil || reply.Status != "ok" || parseErr != nil || id == 0 || id > maxSpaceID || id == excluded {
+			_ = s.guard.Record("outcome_unknown", audit, "", time.Since(started))
 			return errors.New("ego: dedicated Space creation unconfirmed; not retrying")
 		}
 		existing.ID = id
-		if err := s.guard.Record("after_write", "create_space", "", time.Since(started)); err != nil {
+		if err := s.guard.Record("after_write", audit, "", time.Since(started)); err != nil {
 			return errors.New("ego: dedicated Space creation audit failed")
 		}
-		if err := saveSpaceIdentity(root, identityFile, existing); err != nil {
+		if err := saveSpaceIdentity(root, next, identity, existing); err != nil {
 			return err
 		}
 	case err != nil:
@@ -135,14 +203,56 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root) error {
 		if err != nil || ctx.Err() != nil || reply.Status != "ok" {
 			return errors.New("ego: cannot verify original dedicated Space; not replacing it")
 		}
+		if spaceAbsent(reply) {
+			return errSpaceAbsent
+		}
+		if why := lookupFailure(reply); why != "" {
+			return why
+		}
 	}
-	s.identity = existing
+	s.identity, s.temporary = existing, temporary
 	return nil
 }
 
-func readSpaceIdentity(root *os.Root) (spaceIdentity, error) {
+// recoverTemporary only reconciles a journaled intent; it never creates a Space.
+func (s *DedicatedSpace) recoverTemporary(ctx context.Context, root *os.Root, intent spaceIdentity) error {
+	primary, err := readSpaceIdentity(root, identityFile)
+	if err != nil || primary.ID == 0 || primary.Boot != s.boot || intent.Boot != s.boot {
+		return spaceLookupFailure("recovery_unconfirmed")
+	}
+	// A crash before archiving the previous pending marker is not recoverable here.
+	if _, err := root.Lstat(temporaryPendingFile); !errors.Is(err, os.ErrNotExist) {
+		return spaceLookupFailure("recovery_unconfirmed")
+	}
+	if !s.allowed(ctx) {
+		return spaceLookupFailure("guard")
+	}
+	started := time.Now()
+	reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "recover"}, spaceIdentity: intent, ExcludedSpaceID: primary.ID})
+	if err != nil || ctx.Err() != nil || reply.Status != "ok" {
+		return spaceLookupFailure("recovery_unconfirmed")
+	}
+	if why := lookupFailure(reply); why != "" {
+		return why
+	}
+	id, err := strconv.ParseUint(reply.Values["space_id"], 10, 64)
+	if len(reply.Values) != 1 || err != nil || id == 0 || id > maxSpaceID || id == primary.ID {
+		return spaceLookupFailure("bridge_protocol")
+	}
+	if !s.allowed(ctx) || s.guard.Record("after_read", "recover_temporary_space", "", time.Since(started)) != nil || !s.allowed(ctx) {
+		return spaceLookupFailure("guard")
+	}
+	intent.ID = id
+	if err := saveSpaceIdentity(root, "space-temporary-next.json", temporaryIdentityFile, intent); err != nil {
+		return err
+	}
+	s.identity, s.temporary = intent, true
+	return nil
+}
+
+func readSpaceIdentity(root *os.Root, name string) (spaceIdentity, error) {
 	var id spaceIdentity
-	f, err := root.Open(identityFile)
+	f, err := root.Open(name)
 	if err != nil {
 		return id, err
 	}
@@ -157,11 +267,7 @@ func readSpaceIdentity(root *os.Root) (spaceIdentity, error) {
 	return id, nil
 }
 
-func saveSpaceIdentity(root *os.Root, replace string, id spaceIdentity) error {
-	name := identityFile
-	if replace != "" {
-		name = "space-next.json"
-	}
+func saveSpaceIdentity(root *os.Root, name, replace string, id spaceIdentity) error {
 	b, err := json.Marshal(id)
 	if err != nil {
 		return err
@@ -226,18 +332,64 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	start := time.Now()
+	_, tempErr := root.Lstat(temporaryIdentityFile)
+	tempExists := tempErr == nil
+	if (tempErr != nil && !errors.Is(tempErr, os.ErrNotExist)) || (s.temporary && !tempExists) {
+		return deny("space_unavailable")
+	}
+	refresh := s.identity.ID == 0 || tempExists != s.temporary
+	var saved spaceIdentity
+	if tempExists {
+		saved, err = readSpaceIdentity(root, temporaryIdentityFile)
+		if err != nil {
+			return deny("space_unavailable")
+		}
+		if saved != s.identity {
+			refresh, s.temporaryReady = true, false
+		}
+	}
+	// Each process must observe tabs before using a new fallback identity.
+	if tempExists && !s.temporaryReady && r.Op != "tabs" {
+		return deny("space_select_required")
+	}
+	pending, audit := pendingFile, r.Op
+	if tempExists {
+		pending, audit = temporaryPendingFile, "temporary_"+r.Op
+	}
 	before, after := "before_read", "after_read"
 	if write {
 		before, after = "before_write", "after_write"
-		if _, err := root.Lstat(pendingFile); !errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(pending); !errors.Is(err, os.ErrNotExist) {
 			return deny("write_locked")
 		}
 	}
-	if !s.allowed(ctx) || s.guard.Record(before, r.Op, "", time.Since(start)) != nil || !s.allowed(ctx) {
+	if !s.allowed(ctx) || s.guard.Record(before, audit, "", time.Since(start)) != nil || !s.allowed(ctx) {
 		return deny("guard")
 	}
-	if s.identity.ID == 0 {
-		if err := s.initialize(ctx, root); err != nil {
+	recovered := false
+	if refresh {
+		var err error
+		if tempExists && saved.ID == 0 {
+			if r.Op != "tabs" {
+				return deny("space_select_required")
+			}
+			err = s.recoverTemporary(ctx, root, saved)
+			recovered = err == nil
+		} else {
+			err = s.initialize(ctx, root, tempExists, !tempExists, false)
+			if errors.Is(err, errSpaceAbsent) && r.Op == "tabs" {
+				err = s.initialize(ctx, root, true, !tempExists, tempExists)
+				recovered = err == nil
+			}
+		}
+		if err != nil {
+			var why spaceLookupFailure
+			if errors.As(err, &why) {
+				return deny(string(why))
+			}
+			if tempExists && errors.Is(err, errSpaceAbsent) {
+				return deny("temporary_space_absent")
+			}
 			return deny("space_unavailable")
 		}
 		if !s.allowed(ctx) {
@@ -245,26 +397,55 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		}
 	}
 	if write {
-		if err := writeSpaceFile(root, pendingFile, []byte("dedicated-space\n")); err != nil {
+		if err := writeSpaceFile(root, pending, []byte("dedicated-space\n")); err != nil {
 			return deny("write_locked")
 		}
 		if !s.allowed(ctx) {
-			_ = root.Remove(pendingFile)
+			_ = root.Remove(pending)
 			return deny("guard")
 		}
 	}
 	out, err := s.run(ctx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity})
+	if r.Op == "tabs" && err == nil && ctx.Err() == nil && spaceAbsent(out) {
+		s.temporaryReady = false
+		if recovered {
+			return deny("temporary_space_absent")
+		}
+		if s.initialize(ctx, root, true, !s.temporary, s.temporary) != nil {
+			return deny("space_unavailable")
+		}
+		if !s.allowed(ctx) {
+			return deny("guard")
+		}
+		out, err = s.run(ctx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity})
+		if err == nil && spaceAbsent(out) {
+			return deny("temporary_space_absent")
+		}
+	}
+	if r.Op == "tabs" && err == nil {
+		if why := lookupFailure(out); why != "" {
+			out = deny(string(why))
+		}
+	}
+	mode := ""
+	if s.temporary {
+		mode = "temporary"
+	}
 	if err == nil && ctx.Err() == nil && (out.Status == "ok" || out.Status == "denied") &&
-		s.guard.Record(after, r.Op, "", time.Since(start)) == nil && ctx.Err() == nil {
-		if !write || root.Remove(pendingFile) == nil {
+		s.guard.Record(after, audit, "", time.Since(start)) == nil && ctx.Err() == nil {
+		if !write || root.Remove(pending) == nil {
+			if s.temporary && r.Op == "tabs" {
+				s.temporaryReady = out.Status == "ok"
+			}
+			out.SpaceMode = mode
 			return out
 		}
 	}
 	if !write {
 		return deny("browser_or_guard")
 	}
-	_ = s.guard.Record("outcome_unknown", r.Op, "", time.Since(start))
-	return SpaceResult{Status: "outcome_unknown"}
+	_ = s.guard.Record("outcome_unknown", audit, "", time.Since(start))
+	return SpaceResult{Status: "outcome_unknown", SpaceMode: mode}
 }
 
 func validSpaceRequest(r SpaceRequest) (write, ok bool) {

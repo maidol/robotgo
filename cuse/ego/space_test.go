@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -98,6 +99,250 @@ func TestDedicatedSpaceReuseAndPending(t *testing.T) {
 	}
 }
 
+func TestDedicatedSpaceFallsBackOnlyThroughTabs(t *testing.T) {
+	dir := t.TempDir()
+	primary := []byte(`{"boot":"boot","nonce":"0123456789abcdef0123456789abcdef","spaceId":31}`)
+	for name, data := range map[string][]byte{identityFile: primary, pendingFile: []byte("original pending\n")} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var creates, opens int
+	var originalBack, tabsReady bool
+	run := func(_ context.Context, p spacePacket) (SpaceResult, error) {
+		switch {
+		case p.Op == "verify" && p.spaceIdentity.ID == 31 && !originalBack:
+			return SpaceResult{Status: "ok", Values: map[string]string{"space_absent": "true"}}, nil
+		case p.Op == "create":
+			if p.ExcludedSpaceID != 31 {
+				t.Fatalf("creation did not exclude the original ID: %d", p.ExcludedSpaceID)
+			}
+			creates++
+			return SpaceResult{Status: "ok", Values: map[string]string{"space_id": "32"}}, nil
+		case (p.Op == "verify" || p.Op == "tabs") && p.spaceIdentity.ID == 32:
+			if p.Op == "tabs" && !tabsReady {
+				return SpaceResult{Status: "denied"}, nil
+			}
+			return SpaceResult{Status: "ok"}, nil
+		case p.Op == "open" && p.spaceIdentity.ID == 32:
+			opens++
+			return SpaceResult{}, errors.New("fixture timeout")
+		default:
+			t.Fatalf("unexpected dispatch: %s to %d", p.Op, p.spaceIdentity.ID)
+			return SpaceResult{}, nil
+		}
+	}
+	makeSpace := func() *DedicatedSpace { return newDedicatedSpace(dir, "boot", &controllerGuard{}, run) }
+	s := makeSpace()
+	open := SpaceRequest{Op: "open", Tab: "p1", URL: "https://example.test/"}
+	tabs := SpaceRequest{Op: "tabs"}
+	if got := s.Call(t.Context(), open); got.Reason != "write_locked" || creates != 0 {
+		t.Fatal(got, creates)
+	}
+	if got := s.Call(t.Context(), tabs); got.Status != "denied" || creates != 1 {
+		t.Fatal(got, creates)
+	}
+	if got := s.Call(t.Context(), open); got.Reason != "space_select_required" || opens != 0 {
+		t.Fatal(got, opens)
+	}
+	tabsReady = true
+	if got := s.Call(t.Context(), tabs); got.Status != "ok" || got.SpaceMode != "temporary" || creates != 1 {
+		t.Fatal(got, creates)
+	}
+	if got := s.Call(t.Context(), open); got.Status != "outcome_unknown" || opens != 1 {
+		t.Fatal(got, opens)
+	}
+	originalBack = true // Never silently switch back to the recovered original.
+	again := makeSpace()
+	if got := again.Call(t.Context(), open); got.Reason != "space_select_required" || opens != 1 {
+		t.Fatal(got, opens)
+	}
+	if got := again.Call(t.Context(), tabs); got.Status != "ok" || creates != 1 {
+		t.Fatal(got, creates)
+	}
+	if got := again.Call(t.Context(), open); got.Reason != "write_locked" || opens != 1 {
+		t.Fatal(got, opens)
+	}
+	for name, want := range map[string]string{identityFile: string(primary), pendingFile: "original pending\n"} {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != want {
+			t.Fatalf("primary %s changed: %v", name, err)
+		}
+	}
+}
+
+func TestDedicatedSpaceFallsBackAfterCachedSpaceDisappears(t *testing.T) {
+	var missing bool
+	var creates int
+	s := newDedicatedSpace(t.TempDir(), "boot", &controllerGuard{}, func(_ context.Context, p spacePacket) (SpaceResult, error) {
+		if p.Op == "create" {
+			creates++
+			return SpaceResult{Status: "ok", Values: map[string]string{"space_id": strconv.Itoa(creates + 30)}}, nil
+		}
+		if p.spaceIdentity.ID == 31 && missing {
+			return SpaceResult{Status: "ok", Values: map[string]string{"space_absent": "true"}}, nil
+		}
+		return SpaceResult{Status: "ok"}, nil
+	})
+	tabs := SpaceRequest{Op: "tabs"}
+	if got := s.Call(t.Context(), tabs); got.Status != "ok" || got.SpaceMode != "" || creates != 1 {
+		t.Fatal(got, creates)
+	}
+	missing = true
+	if got := s.Call(t.Context(), tabs); got.Status != "ok" || got.SpaceMode != "temporary" || creates != 2 {
+		t.Fatal(got, creates)
+	}
+}
+
+func TestDedicatedSpaceReplacesMissingTemporary(t *testing.T) {
+	for _, mode := range []string{"cold", "warm", "unconfirmed", "replacement_vanished"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			const nonce = "1123456789abcdef0123456789abcdef"
+			primary := `{"boot":"boot","nonce":"0123456789abcdef0123456789abcdef","spaceId":31}`
+			old := `{"boot":"boot","nonce":"` + nonce + `","spaceId":32}`
+			for name, data := range map[string]string{identityFile: primary, pendingFile: "original pending", temporaryIdentityFile: old, temporaryPendingFile: "temporary pending"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var creates, writes int
+			var absent bool
+			run := func(_ context.Context, p spacePacket) (SpaceResult, error) {
+				switch p.Op {
+				case "create":
+					creates++
+					if p.Nonce == nonce || p.ExcludedSpaceID != 31 || p.RetiredSpaceID != 32 {
+						t.Fatalf("replacement did not isolate the old identities: %+v", p)
+					}
+					if mode == "unconfirmed" {
+						return SpaceResult{}, errors.New("creation timeout")
+					}
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_id": "33"}}, nil
+				case "recover":
+					if mode != "unconfirmed" {
+						t.Fatal("unexpected recovery")
+					}
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_failure": "recovery_unconfirmed"}}, nil
+				case "verify", "tabs":
+					if (p.spaceIdentity.ID == 32 && absent) || (p.spaceIdentity.ID == 33 && mode == "replacement_vanished") {
+						return SpaceResult{Status: "ok", Values: map[string]string{"space_absent": "true"}}, nil
+					}
+				case "open":
+					writes++
+					if p.spaceIdentity.ID != 33 {
+						t.Fatalf("write reached stale Space: %d", p.spaceIdentity.ID)
+					}
+				default:
+					t.Fatalf("unexpected op: %s", p.Op)
+				}
+				return SpaceResult{Status: "ok"}, nil
+			}
+			makeSpace := func() *DedicatedSpace { return newDedicatedSpace(dir, "boot", &controllerGuard{}, run) }
+			s, stale := makeSpace(), makeSpace()
+			tabs := SpaceRequest{Op: "tabs"}
+			open := SpaceRequest{Op: "open", Tab: "p1", URL: "https://example.test/"}
+			if got := stale.Call(t.Context(), tabs); got.Status != "ok" || creates != 0 {
+				t.Fatal(got, creates)
+			}
+			if mode == "warm" {
+				if got := s.Call(t.Context(), tabs); got.Status != "ok" || creates != 0 {
+					t.Fatal(got, creates)
+				}
+			}
+			absent = true
+			if got := s.Call(t.Context(), open); got.Status != "denied" || creates != 0 || writes != 0 {
+				t.Fatal(got, creates, writes)
+			}
+			got := s.Call(t.Context(), tabs)
+			if mode == "unconfirmed" {
+				if got.Status != "denied" || s.Call(t.Context(), tabs).Status != "denied" || makeSpace().Call(t.Context(), tabs).Status != "denied" {
+					t.Fatal("retried unconfirmed creation", got)
+				}
+			} else if mode == "replacement_vanished" {
+				if got.Reason != "temporary_space_absent" || s.Call(t.Context(), open).Reason != "space_select_required" {
+					t.Fatal(got)
+				}
+			} else {
+				if got.Status != "ok" || got.SpaceMode != "temporary" || writes != 0 {
+					t.Fatal(got, writes)
+				}
+				if got := stale.Call(t.Context(), open); got.Reason != "space_select_required" || writes != 0 {
+					t.Fatal(got, writes)
+				}
+				if got := stale.Call(t.Context(), tabs); got.Status != "ok" || stale.Call(t.Context(), open).Status != "ok" || writes != 1 {
+					t.Fatal(got, writes)
+				}
+			}
+			if creates != 1 {
+				t.Fatal(creates)
+			}
+			for name, want := range map[string]string{identityFile: primary, pendingFile: "original pending", "space-temporary-retired-" + nonce + ".json": old, temporaryPendingFile + "-" + nonce: "temporary pending"} {
+				if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != want {
+					t.Fatalf("state %s not preserved: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDedicatedSpaceRecoversExistingIntentWithoutCreating(t *testing.T) {
+	dir := t.TempDir()
+	const nonce = "2123456789abcdef0123456789abcdef"
+	const retired = "space-temporary-retired-1123456789abcdef0123456789abcdef.json"
+	for name, data := range map[string]string{
+		identityFile:          `{"boot":"boot","nonce":"0123456789abcdef0123456789abcdef","spaceId":31}`,
+		temporaryIdentityFile: `{"boot":"boot","nonce":"` + nonce + `","spaceId":0}`,
+		retired:               `{"boot":"boot","nonce":"1123456789abcdef0123456789abcdef","spaceId":32}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	s := newDedicatedSpace(dir, "boot", &controllerGuard{}, func(_ context.Context, p spacePacket) (SpaceResult, error) {
+		calls++
+		if p.Nonce != nonce {
+			t.Fatal("dispatched with the wrong identity")
+		}
+		switch p.Op {
+		case "recover":
+			if p.spaceIdentity.ID != 0 || p.ExcludedSpaceID != 31 {
+				t.Fatal("invalid recovery packet")
+			}
+			return SpaceResult{Status: "ok", Values: map[string]string{"space_id": "32"}}, nil
+		case "tabs", "open":
+			if p.spaceIdentity.ID != 32 {
+				t.Fatal("did not use the recovered ID")
+			}
+			return SpaceResult{Status: "ok"}, nil
+		default:
+			t.Fatalf("recovery must not dispatch %s", p.Op)
+			return SpaceResult{}, nil
+		}
+	})
+	open := SpaceRequest{Op: "open", Tab: "p1", URL: "https://example.test/"}
+	if got := s.Call(t.Context(), open); got.Reason != "space_select_required" || calls != 0 {
+		t.Fatal(got, calls)
+	}
+	if got := s.Call(t.Context(), SpaceRequest{Op: "tabs"}); got.Status != "ok" || got.SpaceMode != "temporary" || calls != 2 {
+		t.Fatal(got, calls)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if id, err := readSpaceIdentity(root, temporaryIdentityFile); err != nil || id.ID != 32 || id.Nonce != nonce {
+		t.Fatal(id, err)
+	}
+	if _, err := root.Stat(retired); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Call(t.Context(), open); got.Status != "ok" || calls != 3 {
+		t.Fatal(got, calls)
+	}
+}
+
 func TestDedicatedSpaceRejectsUnsupportedTabBeforeDispatch(t *testing.T) {
 	s := &DedicatedSpace{dir: t.TempDir(), guard: &controllerGuard{}, run: func(context.Context, spacePacket) (SpaceResult, error) {
 		t.Error("unsupported tab reached the runner")
@@ -152,10 +397,61 @@ globalThis.taskSpace = async key => {
 const clear = async () => {};
 assert.equal((await runSpace({...packet, op:'create'}, clear)).values.space_id, '3');
 assert.equal((await runSpace({...packet, op:'verify'}, clear)).status, 'ok');
-assert.equal((await runSpace({...packet, op:'verify', spaceId:9}, clear)).status, 'denied');
+assert.deepEqual((await runSpace({...packet, op:'verify', spaceId:9}, clear)).values, {space_failure:'identity_mismatch'});
 assert.equal((await runSpace({...packet, op:'create'}, clear)).status, 'denied');
 assert.equal((await runSpace({...packet, op:'open', tab:'p1', url:'https://example.test/'}, async () => { throw Error(); })).status, 'denied');
 assert.deepEqual(selected, [title,3,3]);
+assert.deepEqual((await runSpace({...packet, op:'tabs', spaceId:77}, clear)).values, {space_absent:'true'});
+assert.deepEqual((await runSpace({...packet, op:'tabs', spaceId:9}, clear)).values, {space_failure:'identity_mismatch'});
+assert.equal((await runSpace({...packet, op:'create', excludedSpaceId:3, nonce:'f'.repeat(32)}, clear)).status, 'denied', 'original reappeared');
+assert.deepEqual(selected, [title,3,3]);
+for (const [registry, reason] of [
+  [{spaces:[]}, 'registry_not_array'],
+  [[null], 'registry_id_missing'],
+  [[{}], 'registry_id_missing'],
+  [[{id:1.5}], 'registry_id_invalid_number'],
+  [[{id:'3'}], 'registry_id_decimal_string'],
+  [[{id:'03'}], 'registry_id_other'],
+]) {
+  spaces = registry;
+  assert.deepEqual((await runSpace({...packet, op:'verify'}, clear)).values, {space_failure:reason});
+}
+spaces = [{id:0}, {id:-1}, {id:3, ownership:'agent', title}];
+assert.deepEqual(await runSpace({...packet, op:'verify'}, clear), {status:'ok'});
+assert.deepEqual((await runSpace({...packet, op:'tabs', spaceId:77}, clear)).values, {space_absent:'true'});
+spaces.push({id:3, ownership:'user', title});
+assert.deepEqual((await runSpace({...packet, op:'verify'}, clear)).values, {space_failure:'identity_mismatch'});
+assert.equal((await runSpace({...packet, op:'create', excludedSpaceId:77, retiredSpaceId:3, nonce:'f'.repeat(32)}, clear)).status, 'denied');
+globalThis.listTaskSpaces = async () => { throw Error('unavailable'); };
+assert.deepEqual((await runSpace({...packet, op:'tabs'}, clear)).values, {space_failure:'registry_unavailable'});
+spaces = [{id:3, ownership:'user', title}];
+globalThis.listTaskSpaces = async () => spaces;
+assert.deepEqual((await runSpace({...packet, op:'tabs'}, clear)).values, {space_failure:'identity_mismatch'});
+spaces[0].ownership = 'agent';
+globalThis.taskSpace = async id => ({spaceId:id, tabs:async () => { throw Error('unavailable'); }});
+assert.deepEqual((await runSpace({...packet, op:'tabs'}, clear)).values, {space_failure:'tabs_unavailable'});
+const recover = {...packet, op:'recover', spaceId:0, excludedSpaceId:9};
+assert.deepEqual((await runSpace(recover, clear)).values, {space_failure:'tabs_unavailable'});
+globalThis.taskSpace = async id => {
+  assert.equal(id, 3, 'recover by numeric ID only');
+  return {spaceId:id, tabs:async () => []};
+};
+assert.deepEqual((await runSpace(recover, clear)).values, {space_id:'3'});
+assert.deepEqual((await runSpace({...recover, excludedSpaceId:3}, clear)).values, {space_failure:'identity_mismatch'});
+spaces.push({id:4, ownership:'agent', title});
+assert.deepEqual((await runSpace(recover, clear)).values, {space_failure:'identity_mismatch'});
+spaces = [{id:3, ownership:'agent', title}, {id:3, ownership:'user', title:'other'}];
+assert.deepEqual((await runSpace(recover, clear)).values, {space_failure:'identity_mismatch'});
+spaces = [{id:3, ownership:'user', title}];
+assert.deepEqual((await runSpace(recover, clear)).values, {space_failure:'identity_mismatch'});
+spaces = [{id:9, ownership:'user', title:'other'}];
+assert.deepEqual((await runSpace(recover, clear)).values, {space_failure:'recovery_unconfirmed'});
+globalThis.taskSpace = async key => {
+  if (key === title) spaces.push({id:3, ownership:'agent', title});
+  else assert.equal(key, 3);
+  return {spaceId:3};
+};
+assert.deepEqual((await runSpace({...packet, op:'create', excludedSpaceId:9, retiredSpaceId:3}, clear)).values, {space_id:'3'});
 `
 	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", fixture, path)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -183,7 +479,7 @@ let listed = [], replacement = null, calls = 0;
 const page = {goto:async dest => { calls++; listed = [{...target, url:dest, targetId:replacement ?? target.targetId, page}]; }};
 const stub = () => ({...target, page});
 globalThis.listTaskSpaces = async () => [{id:3, ownership:'agent', title:'RobotGo dedicated ' + nonce}];
-globalThis.taskSpace = async () => ({tabs:async () => listed});
+globalThis.taskSpace = async id => ({spaceId:id, tabs:async () => listed});
 const open = (tab = 'p1', noStop = async () => {}) => runSpace({nonce, stopPath:'fixture', spaceId:3, op:'open', tab, url}, noStop);
 assert.equal((await open()).status, 'denied', 'missing p1');
 listed = [stub(), stub()];
