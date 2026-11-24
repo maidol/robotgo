@@ -19,6 +19,37 @@ import (
 	"testing"
 )
 
+func TestDedicatedSpaceInitializesOnFirstAllowedCall(t *testing.T) {
+	dir := t.TempDir()
+	guard := &controllerGuard{stopped: true}
+	var ops []string
+	s := newDedicatedSpace(dir, "boot", guard, func(_ context.Context, p spacePacket) (SpaceResult, error) {
+		ops = append(ops, p.Op)
+		return SpaceResult{Status: "ok", Values: map[string]string{"space_id": "31"}}, nil
+	})
+	if got := s.Call(t.Context(), SpaceRequest{Op: "tabs", Tab: "p2"}); got.Reason != "arguments" {
+		t.Fatal(got)
+	}
+	if got := s.Call(t.Context(), SpaceRequest{Op: "tabs"}); got.Reason != "guard" {
+		t.Fatal(got)
+	}
+	if len(ops) != 0 {
+		t.Fatalf("started Ego before an allowed call: %v", ops)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, identityFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected identity before first allowed call: %v", err)
+	}
+	guard.stopped = false
+	for range 2 {
+		if got := s.Call(t.Context(), SpaceRequest{Op: "tabs"}); got.Status != "ok" {
+			t.Fatal(got)
+		}
+	}
+	if len(ops) != 3 || ops[0] != "create" || ops[1] != "tabs" || ops[2] != "tabs" {
+		t.Fatal(ops)
+	}
+}
+
 func TestDedicatedSpaceReuseAndPending(t *testing.T) {
 	dir := t.TempDir()
 	guard := &controllerGuard{}

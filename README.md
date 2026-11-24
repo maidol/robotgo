@@ -812,13 +812,13 @@ Start RobotGo with `--ego` instead of `--ego-config`:
 .\robotgo-mcp.exe --transport http --addr 127.0.0.1:7788 --ego
 ```
 
-Run Ego Lite and RobotGo in the same signed-in Windows account. The server uses the native `ego-browser.exe` on `PATH` (or the trusted absolute path in `ROBOTGO_EGO_CLI`). It creates a dedicated Space on first use and verifies it on subsequent starts within the same Windows boot. No page, Space, tab, or control authorization file is required. The existing bearer token, STOP and audit settings still apply; `--ego` cannot be combined with `--ego-config` or `--dry-run`.
+Run Ego Lite and RobotGo in the same signed-in Windows account. The server uses the native `ego-browser.exe` on `PATH` (or the trusted absolute path in `ROBOTGO_EGO_CLI`). Starting RobotGo or listing MCP tools does not launch Ego Lite. The first accepted `ego_*` call invokes the Ego CLI, which can start Ego Lite on demand. That call creates the dedicated Space on first use or verifies the saved Space within the same Windows boot. No page, Space, tab, or control authorization file is required. The existing bearer token, STOP and audit settings still apply; `--ego` cannot be combined with `--ego-config` or `--dry-run`.
 
 - `ego_tabs` lists tabs. Browser actions support only Ego's native `tab: "p1"`. Use `ego_open` with `tab` and an HTTP(S) `url` to load the default new tab; it will not overwrite an existing web page. Use `ego_navigate` with the same fields to change the page. No close tool is exposed: closing the last tab removes the Space in the tested Ego Lite version, which prevents reuse.
 - `ego_read` and `ego_screenshot` take `tab`. Read returns bounded text and visible control IDs. `ego_scroll` takes `tab` and `direction` (`up` or `down`).
 - `ego_click` takes `tab` and `element` (a live DOM ID for a non-submit button); `ego_fill` also takes `text` (up to 2,048 UTF-8 bytes). No arbitrary scripts, selectors, raw CDP, or access to other Spaces. Confirm with the user before actions that send or submit data; a page's own handlers can have side effects.
 
-Private state is stored in `%APPDATA%\robotgo-mcp-ego-space`. If the boot has changed or the original Space cannot be verified, startup fails closed. An unconfirmed write keeps a durable write lock; do not retry it, clear the lock by deleting state, or repeat it via a desktop tool. To return to desktop-only mode, stop the server and omit `--ego` on restart.
+Private state is stored in `%APPDATA%\robotgo-mcp-ego-space`. If the boot has changed or the original Space cannot be verified, the Ego call fails closed without replacing the Space or stopping desktop tools. An unconfirmed write keeps a durable write lock; do not retry it, clear the lock by deleting state, or repeat it via a desktop tool. To return to desktop-only mode, stop the server and omit `--ego` on restart.
 
 ### Fixed-page Ego tools (`--ego-config`)
 

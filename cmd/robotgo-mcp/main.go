@@ -147,12 +147,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		} else {
 			if cfg.egoAuto {
 				runner, ok := egoRunner.(interface {
-					OpenDedicated(context.Context, ego.Guard) (*ego.DedicatedSpace, error)
+					Dedicated(ego.Guard) (*ego.DedicatedSpace, error)
 				})
 				if !ok {
 					runErr = errors.New("robotgo-mcp: dedicated Ego Space runner is unavailable")
 				} else {
-					space, err := runner.OpenDedicated(rootCtx, egoActionGuard{httpGuard, cfg.stopFile})
+					space, err := runner.Dedicated(egoActionGuard{httpGuard, cfg.stopFile})
 					if err == nil {
 						mcpserver.RegisterEgoSpace(rootCtx, server, space)
 					}

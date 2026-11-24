@@ -63,13 +63,18 @@ type spaceRunner func(context.Context, spacePacket) (SpaceResult, error)
 type DedicatedSpace struct {
 	mu       sync.Mutex
 	dir      string
+	boot     string
 	identity spaceIdentity
 	guard    Guard
 	run      spaceRunner
 }
 
+func newDedicatedSpace(dir, boot string, guard Guard, run spaceRunner) *DedicatedSpace {
+	return &DedicatedSpace{dir: dir, boot: boot, guard: guard, run: run}
+}
+
 func openDedicatedSpace(ctx context.Context, dir, boot string, guard Guard, run spaceRunner) (*DedicatedSpace, error) {
-	s := &DedicatedSpace{dir: dir, guard: guard, run: run}
+	s := newDedicatedSpace(dir, boot, guard, run)
 	root, done, err := s.lock()
 	if err != nil {
 		return nil, err
@@ -77,54 +82,62 @@ func openDedicatedSpace(ctx context.Context, dir, boot string, guard Guard, run 
 	defer done()
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	if err := s.initialize(ctx, root); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// initialize creates or verifies the Space while the caller holds the state lease.
+func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root) error {
 	existing, err := readSpaceIdentity(root)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if _, err := root.Lstat(pendingFile); !errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("ego: dedicated Space has unresolved state")
+			return errors.New("ego: dedicated Space has unresolved state")
 		}
 		if !s.allowed(ctx) || s.guard.Record("before_write", "create_space", "", 0) != nil || !s.allowed(ctx) {
-			return nil, errors.New("ego: dedicated Space creation blocked by guard")
+			return errors.New("ego: dedicated Space creation blocked by guard")
 		}
 		var nonce [16]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
-			return nil, err
+			return err
 		}
-		existing = spaceIdentity{Boot: boot, Nonce: hex.EncodeToString(nonce[:])}
+		existing = spaceIdentity{Boot: s.boot, Nonce: hex.EncodeToString(nonce[:])}
 		// A crash or timeout leaves an intent, never permission to create again.
 		if err := saveSpaceIdentity(root, "", existing); err != nil {
-			return nil, err
+			return err
 		}
 		started := time.Now()
-		reply, err := run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing})
+		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing})
 		id, parseErr := strconv.ParseUint(reply.Values["space_id"], 10, 64)
 		if err != nil || ctx.Err() != nil || reply.Status != "ok" || parseErr != nil || id == 0 || id > maxSpaceID {
-			_ = guard.Record("outcome_unknown", "create_space", "", time.Since(started))
-			return nil, errors.New("ego: dedicated Space creation unconfirmed; not retrying")
+			_ = s.guard.Record("outcome_unknown", "create_space", "", time.Since(started))
+			return errors.New("ego: dedicated Space creation unconfirmed; not retrying")
 		}
 		existing.ID = id
-		if err := guard.Record("after_write", "create_space", "", time.Since(started)); err != nil {
-			return nil, errors.New("ego: dedicated Space creation audit failed")
+		if err := s.guard.Record("after_write", "create_space", "", time.Since(started)); err != nil {
+			return errors.New("ego: dedicated Space creation audit failed")
 		}
 		if err := saveSpaceIdentity(root, identityFile, existing); err != nil {
-			return nil, err
+			return err
 		}
 	case err != nil:
-		return nil, err
+		return err
 	default:
-		if existing.Boot != boot || existing.ID == 0 {
-			return nil, errors.New("ego: dedicated Space cannot be reused; boot changed or creation unconfirmed")
+		if existing.Boot != s.boot || existing.ID == 0 {
+			return errors.New("ego: dedicated Space cannot be reused; boot changed or creation unconfirmed")
 		}
 		if !s.allowed(ctx) {
-			return nil, errors.New("ego: dedicated Space verification blocked by guard")
+			return errors.New("ego: dedicated Space verification blocked by guard")
 		}
-		reply, err := run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "verify"}, spaceIdentity: existing})
+		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "verify"}, spaceIdentity: existing})
 		if err != nil || ctx.Err() != nil || reply.Status != "ok" {
-			return nil, errors.New("ego: cannot verify original dedicated Space; not replacing it")
+			return errors.New("ego: cannot verify original dedicated Space; not replacing it")
 		}
 	}
 	s.identity = existing
-	return s, nil
+	return nil
 }
 
 func readSpaceIdentity(root *os.Root) (spaceIdentity, error) {
@@ -222,6 +235,14 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	}
 	if !s.allowed(ctx) || s.guard.Record(before, r.Op, "", time.Since(start)) != nil || !s.allowed(ctx) {
 		return deny("guard")
+	}
+	if s.identity.ID == 0 {
+		if err := s.initialize(ctx, root); err != nil {
+			return deny("space_unavailable")
+		}
+		if !s.allowed(ctx) {
+			return deny("guard")
+		}
 	}
 	if write {
 		if err := writeSpaceFile(root, pendingFile, []byte("dedicated-space\n")); err != nil {

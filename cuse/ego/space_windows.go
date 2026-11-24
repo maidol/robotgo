@@ -43,7 +43,16 @@ func bootIdentity() (string, error) {
 	return hex.EncodeToString(buf[:16]), nil
 }
 
-// OpenDedicated creates or verifies a dedicated Space during Windows startup.
+// Dedicated prepares a Space without invoking Ego until a tool call needs it.
+func (r WindowsRunner) Dedicated(guard Guard) (*DedicatedSpace, error) {
+	boot, err := bootIdentity()
+	if err != nil {
+		return nil, err
+	}
+	return newDedicatedSpace(r.StateDir, boot, guard, r.runSpace), nil
+}
+
+// OpenDedicated immediately creates or verifies a dedicated Space.
 func (r WindowsRunner) OpenDedicated(ctx context.Context, guard Guard) (*DedicatedSpace, error) {
 	boot, err := bootIdentity()
 	if err != nil {
