@@ -60,17 +60,20 @@ type Dependencies struct {
 var defaultListenLoopback = guard.ListenLoopback
 
 type config struct {
-	transport        string
-	addr             string
-	token            string
-	maxLongEdge      int
-	dryRun           bool
-	stopFile         string
-	auditLog         string
-	protectedWindows []string
-	protectedDisable bool
-	pasteThreshold   int
-	egoAuto          bool
+	transport         string
+	addr              string
+	token             string
+	maxLongEdge       int
+	dryRun            bool
+	stopFile          string
+	auditLog          string
+	protectedWindows  []string
+	protectedDisable  bool
+	pasteThreshold    int
+	egoAuto           bool
+	egoScript         bool
+	initScriptJournal bool
+	scriptToken       string
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependencies) int {
@@ -125,7 +128,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		}
 		token = hex.EncodeToString(randomToken)
 	}
-	gate, err := deps.NewGuard(guard.Config{Token: token, StopFile: cfg.stopFile, Audit: audit})
+	gate, err := deps.NewGuard(guard.Config{Token: token, ScriptToken: cfg.scriptToken, StopFile: cfg.stopFile, Audit: audit})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -149,8 +152,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 				}
 				runErr = err
 			}
+			var scriptHandler http.Handler
+			if runErr == nil && cfg.egoScript {
+				var closeScript func()
+				scriptHandler, closeScript, runErr = prepareEgoScript(rootCtx, cfg, deps, egoRunner)
+				if closeScript != nil {
+					defer closeScript()
+				}
+			}
 			if runErr == nil {
-				runErr = serveHTTP(rootCtx, cfg, httpGuard, server, deps, stderr)
+				runErr = serveHTTP(rootCtx, cfg, httpGuard, server, scriptHandler, deps, stderr)
 			}
 		}
 	} else {
@@ -168,7 +179,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 	return 0
 }
 
-func serveHTTP(rootCtx context.Context, cfg config, g *guard.Guard, server *mcp.Server, deps Dependencies, stderr io.Writer) error {
+func serveHTTP(rootCtx context.Context, cfg config, g *guard.Guard, server *mcp.Server, script http.Handler, deps Dependencies, stderr io.Writer) error {
 	ln, err := deps.ListenLoopback(cfg.addr)
 	if err != nil {
 		return err
@@ -176,7 +187,7 @@ func serveHTTP(rootCtx context.Context, cfg config, g *guard.Guard, server *mcp.
 	defer ln.Close()
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", deps.NewHTTPHandler(server))
+	mux.Handle("/mcp", egoScriptRoute(deps.NewHTTPHandler(server), script))
 	if _, err := fmt.Fprintln(stderr, ln.Addr()); err != nil {
 		return err
 	}
@@ -248,6 +259,8 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.BoolVar(&cfg.egoAuto, "ego", false, "use a dedicated Ego browser Space (Windows loopback HTTP only)")
+	flags.BoolVar(&cfg.egoScript, "ego-script", false, "allow trusted native Ego scripts with a separate bearer (requires --ego)")
+	flags.BoolVar(&cfg.initScriptJournal, "init-ego-script-journal", false, "create the native script journal on first setup only (requires --ego-script)")
 	flags.StringVar(&cfg.transport, "transport", cfg.transport, "MCP transport: stdio or http")
 	flags.StringVar(&cfg.addr, "addr", cfg.addr, "HTTP listen address (loopback only)")
 	flags.IntVar(&cfg.maxLongEdge, "max-long-edge", cfg.maxLongEdge, "maximum screenshot long edge")
@@ -298,6 +311,23 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	}
 	if cfg.maxLongEdge <= 0 || cfg.maxLongEdge > 2576 {
 		return config{}, fmt.Errorf("robotgo-mcp: max-long-edge must be between 1 and 2576")
+	}
+	if cfg.initScriptJournal && !cfg.egoScript {
+		return config{}, errors.New("robotgo-mcp: --init-ego-script-journal requires --ego-script")
+	}
+	if cfg.egoScript {
+		if !cfg.egoAuto {
+			return config{}, errors.New("robotgo-mcp: --ego-script requires --ego")
+		}
+		cfg.scriptToken = deps.Getenv("ROBOTGO_EGO_SCRIPT_TOKEN")
+		switch {
+		case cfg.scriptToken == "":
+			return config{}, errors.New("robotgo-mcp: ROBOTGO_EGO_SCRIPT_TOKEN is not set")
+		case cfg.scriptToken == cfg.token:
+			return config{}, errors.New("robotgo-mcp: ROBOTGO_EGO_SCRIPT_TOKEN must not match ROBOTGO_MCP_TOKEN")
+		case len(cfg.scriptToken) < guard.MinTokenLen:
+			return config{}, fmt.Errorf("robotgo-mcp: ROBOTGO_EGO_SCRIPT_TOKEN must be at least %d bytes", guard.MinTokenLen)
+		}
 	}
 	if cfg.egoAuto {
 		if err := checkEgoTransport(cfg); err != nil {

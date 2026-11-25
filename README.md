@@ -819,6 +819,61 @@ Run Ego Lite and RobotGo in the same signed-in Windows account. The server uses 
 
 Private state is stored in `%APPDATA%\robotgo-mcp-ego-space`. `ego_tabs` reuses the saved Space when its identity matches. If Ego confirms that the saved dedicated or temporary Space ID is missing, the call can create one isolated temporary Space and return `space_mode: "temporary"`. After a RobotGo restart, call `ego_tabs` before using a saved temporary Space. The original state is left untouched; a replaced temporary identity and its pending marker, if any, are archived. No browser write is replayed across Spaces. For an unconfirmed temporary creation, `ego_tabs` can recover the already-created Space only if it verifies the saved random name, unique agent-owned ID, and readable tabs. It does not retry creation. A changed boot, identity mismatch, or unreadable or malformed registry does not trigger fallback; desktop tools remain available. An unconfirmed write keeps a durable write lock; do not retry it, clear the lock by deleting state, or repeat it via a desktop tool. To return to desktop-only mode, stop the server and omit `--ego` on restart.
 
+### Native Ego scripts (opt-in, Windows HTTP)
+
+Native scripts run with the Windows account's full permissions. Use only with a
+trusted script operator on loopback. They are not sandboxed. Use a separate Ego
+TaskSpace rather than the fixed bridge's Dedicated Space, and confirm before
+sending, uploading, or submitting anything.
+
+1. Provision a separate local fixed volume (for example, a fixed-size test VHD
+   formatted NTFS) with capacity between 64 and 512 MiB and at least 8 MiB free.
+   Set `ROBOTGO_EGO_SCRIPT_WORKSPACE` to a new subdirectory path on it, such as
+   `V:\robotgo-native`. The service creates the directory with a private ACL;
+   an existing directory must already have the expected ACL. The bounded volume
+   limits workspace writes, not anything the account can write elsewhere.
+2. Supply `ROBOTGO_EGO_SCRIPT_TOKEN` (at least 32 bytes, distinct from
+   `ROBOTGO_MCP_TOKEN`) through the service environment. Start:
+
+   ```powershell
+   .\robotgo-mcp.exe --transport http --addr 127.0.0.1:7788 --ego --ego-script
+   ```
+
+On **first setup only**, if this installation has never accepted a native
+script job, add `--init-ego-script-journal` to the startup command. The program
+creates `%APPDATA%\robotgo-mcp-ego-space\native-jobs.jsonl` and starts serving.
+Remove the flag on subsequent starts. If you already created the journal
+manually, use the regular startup command above. The flag never overwrites an
+existing journal; a regular start does not silently recreate a missing one.
+Do not use the flag to replace a lost journal or clear an unconfirmed job.
+
+Both credentials use `http://127.0.0.1:7788/mcp`. Each connection has one bearer:
+the desktop bearer sees existing tools including `ego_batch`; the script bearer
+sees only the four tools below. To use both sets, configure two authenticated MCP
+connections to the same URL, not two servers or ports.
+
+- `ego_script_start`: `request_id`, UTF-8 ESM `source` (up to 64 KiB), optional
+  `timeout_seconds` (default 120, range 1–600). Save the key before sending and
+  reuse it for retries. There is one slot, no queue and no automatic replay.
+- `ego_script_status`: `job_id`. Poll for state and terminal output. Exit code
+  and output may be unavailable; a server restart retains the journal, not
+  the in-memory result. Up to 64 KiB each of stdout and stderr is captured.
+- `ego_script_cancel`: `job_id`. Requests an end to waiting for that task;
+  does not attest that the script or browser actions stopped. STOP blocks all
+  HTTP requests and is also checked internally while the CLI is running.
+- `ego_script_artifact`: `job_id`, integer `artifact_id` from status, and byte
+  `offset` (start at 0). Scripts write top-level files under
+  `globalThis.ROBOTGO_ARTIFACT_DIR`. The service snapshots up to 16 stable
+  regular files, up to 32 MiB total. Decode `data_base64` in each chunk, advance
+  with `next_offset` until `eof`, and compare the returned size and SHA-256.
+
+Results and artifact snapshots are available for up to 30 minutes while the
+process stays running. The journal caps admissions at 256; it never evicts an
+unresolved task. `outcome_unknown` keeps the slot fenced across restart. Do not
+replay it, make a new key for the same operation, or delete the journal to clear
+the fence. This initial build has no online reset or journal rotation; omit
+`--ego-script` if the script service cannot safely admit more tasks.
+
 ## Authors
 
 - [The author is Evans](https://github.com/vcaesar)

@@ -30,17 +30,25 @@ const MinTokenLen = 32
 // Config is everything a Guard needs. None of it has a default: a missing
 // piece is an error, not a quieter setting.
 type Config struct {
-	Token    string    // bearer token; read it from the environment, never from a file in the repo
-	StopFile string    // while this path exists, every request is refused
-	Audit    io.Writer // one JSON object per line
+	Token       string    // bearer token; read it from the environment, never from a file in the repo
+	ScriptToken string    // optional distinct bearer for the native script handler
+	StopFile    string    // while this path exists, every request is refused
+	Audit       io.Writer // one JSON object per line
+}
+
+type scriptRoleKey struct{}
+
+// ScriptRequest reports whether Wrap authenticated the script credential.
+func ScriptRequest(ctx context.Context) bool {
+	return ctx.Value(scriptRoleKey{}) == true
 }
 
 // Guard checks requests and writes the audit log.
 type Guard struct {
-	token []byte
-	stop  string
-	mu    sync.Mutex // serializes audit writes
-	audit io.Writer
+	token, scriptToken []byte
+	stop               string
+	mu                 sync.Mutex // serializes audit writes
+	audit              io.Writer
 }
 
 // New validates cfg.
@@ -54,7 +62,10 @@ func New(cfg Config) (*Guard, error) {
 	if cfg.Audit == nil {
 		return nil, errors.New("guard: Audit is required")
 	}
-	return &Guard{token: []byte(cfg.Token), stop: cfg.StopFile, audit: cfg.Audit}, nil
+	if cfg.ScriptToken != "" && (len(cfg.ScriptToken) < MinTokenLen || subtle.ConstantTimeCompare([]byte(cfg.ScriptToken), []byte(cfg.Token)) == 1) {
+		return nil, errors.New("guard: script bearer must be distinct and at least 32 bytes")
+	}
+	return &Guard{token: []byte(cfg.Token), scriptToken: []byte(cfg.ScriptToken), stop: cfg.StopFile, audit: cfg.Audit}, nil
 }
 
 // Stopped reports whether the stop file exists. Call it before every action
@@ -128,8 +139,10 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 		}
 		const prefix = "Bearer "
 		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, prefix) ||
-			subtle.ConstantTimeCompare([]byte(auth[len(prefix):]), g.token) != 1 {
+		bearer, ok := strings.CutPrefix(auth, prefix)
+		desktop := subtle.ConstantTimeCompare([]byte(bearer), g.token) == 1
+		script := len(g.scriptToken) != 0 && subtle.ConstantTimeCompare([]byte(bearer), g.scriptToken) == 1
+		if !ok || (!desktop && !script) {
 			deny(http.StatusUnauthorized, "auth")
 			return
 		}
@@ -141,6 +154,9 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 			Decision: "allow"}); err != nil {
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
+		}
+		if script {
+			r = r.WithContext(context.WithValue(r.Context(), scriptRoleKey{}, true))
 		}
 		next.ServeHTTP(w, r)
 	})

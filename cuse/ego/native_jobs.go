@@ -1,0 +1,293 @@
+// Copyright (c) 2016-2026 AtomAI, All rights reserved.
+//
+// See the COPYRIGHT file in the top-level directory of this distribution and at
+// https://github.com/go-vgo/robotgo/blob/master/LICENSE
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0>
+// This file may not be copied, modified, or distributed
+// except according to those terms.
+
+package ego
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const nativeJobLimit = 256
+
+var (
+	errNativeBusy     = errors.New("native script slot unavailable")
+	errNativeConflict = errors.New("request ID already used with different parameters")
+	errNativeJournal  = errors.New("native script journal unavailable")
+)
+
+type nativeJobRecord struct {
+	ID, Owner, RequestID, Status string
+	Digest                       [sha256.Size]byte
+}
+
+type nativeJob struct {
+	nativeJobRecord
+	done     <-chan struct{}
+	stop     context.CancelFunc
+	result   nativeExecution
+	finished time.Time
+}
+
+// The journal belongs to a single manager in the service state directory,
+// outside the task workspace. No source or captured output is written here.
+type nativeJobs struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	path    string
+	journal *os.File // held exclusively on Windows; tests can use a journal path
+	run     func(context.Context, string, string) nativeExecution
+	jobs    map[string]nativeJob
+	busy    bool
+	broken  bool
+	ready   func() bool
+}
+
+func openNativeJobs(ctx context.Context, path string, run func(context.Context, string, string) nativeExecution) (*nativeJobs, error) {
+	if !filepath.IsAbs(path) || run == nil {
+		return nil, errNativeJournal
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		err = errors.Join(f.Sync(), f.Close())
+		// Windows does not support syncing a directory this way. Recovery
+		// there covers service restarts, not loss of the volume or power.
+		if err == nil && runtime.GOOS != "windows" {
+			var dir *os.File
+			dir, err = os.Open(filepath.Dir(path))
+			if err == nil {
+				err = errors.Join(dir.Sync(), dir.Close())
+			}
+		}
+	} else if errors.Is(err, os.ErrExist) {
+		err = nil
+	}
+	if err != nil {
+		return nil, errNativeJournal
+	}
+	return loadNativeJobs(ctx, path, run)
+}
+
+func loadNativeJobs(ctx context.Context, path string, run func(context.Context, string, string) nativeExecution) (*nativeJobs, error) {
+	records, err := readNativeJobs(path)
+	if err != nil {
+		return nil, err
+	}
+	m := restoreNativeJobs(ctx, records, run)
+	m.path = path
+	return m, nil
+}
+
+func restoreNativeJobs(ctx context.Context, records map[string]nativeJobRecord, run func(context.Context, string, string) nativeExecution) *nativeJobs {
+	m := &nativeJobs{ctx: ctx, run: run, jobs: make(map[string]nativeJob, len(records))}
+	for id, r := range records {
+		m.jobs[id] = nativeJob{nativeJobRecord: r}
+		m.busy = m.busy || r.Status == "outcome_unknown"
+	}
+	return m
+}
+
+func readNativeJobs(path string) (map[string]nativeJobRecord, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errNativeJournal
+	}
+	defer f.Close()
+	return readNativeJobRecords(f)
+}
+
+func readNativeJobRecords(r io.Reader) (map[string]nativeJobRecord, error) {
+	jobs := make(map[string]nativeJobRecord)
+	reader := bufio.NewReaderSize(r, 4096)
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err == io.EOF && len(line) == 0 {
+			return jobs, nil
+		}
+		var r nativeJobRecord
+		if err != nil || json.Unmarshal(line, &r) != nil || r.ID == "" || r.Owner == "" || r.RequestID == "" {
+			return nil, errNativeJournal
+		}
+		if old, exists := jobs[r.ID]; exists {
+			if old.Status != "outcome_unknown" || !nativeTerminal(r.Status) || old.Owner != r.Owner || old.RequestID != r.RequestID || old.Digest != r.Digest {
+				return nil, errNativeJournal
+			}
+		} else {
+			if r.Status != "starting" || len(jobs) >= nativeJobLimit {
+				return nil, errNativeJournal
+			}
+			for _, old := range jobs {
+				if old.Status == "outcome_unknown" || (old.Owner == r.Owner && old.RequestID == r.RequestID) {
+					return nil, errNativeJournal
+				}
+			}
+			r.Status = "outcome_unknown"
+		}
+		jobs[r.ID] = r
+	}
+}
+
+func nativeTerminal(status string) bool {
+	switch status {
+	case "not_started", "failed", "succeeded":
+		return true
+	}
+	return false
+}
+
+func (m *nativeJobs) append(r nativeJobRecord) error {
+	if m.journal != nil {
+		if err := json.NewEncoder(m.journal).Encode(r); err != nil || m.journal.Sync() != nil {
+			return errNativeJournal
+		}
+		return nil
+	}
+	f, err := os.OpenFile(m.path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return errNativeJournal
+	}
+	err = json.NewEncoder(f).Encode(r)
+	if err == nil {
+		err = f.Sync()
+	}
+	if errors.Join(err, f.Close()) != nil {
+		return errNativeJournal
+	}
+	return nil
+}
+
+func (m *nativeJobs) start(owner, requestID, source string, seconds int) (nativeJob, error) {
+	if seconds == 0 {
+		seconds = 120
+	}
+	if owner == "" || len(owner) > 128 || !utf8.ValidString(owner) || requestID == "" || len(requestID) > 128 || !utf8.ValidString(requestID) || source == "" || len(source) > 64<<10 || seconds < 1 || seconds > 600 {
+		return nativeJob{}, errors.New("invalid native script request")
+	}
+	digest := sha256.Sum256([]byte(strconv.Itoa(seconds) + "\n" + source))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, job := range m.jobs {
+		if job.Owner == owner && job.RequestID == requestID {
+			if job.Digest != digest {
+				return nativeJob{}, errNativeConflict
+			}
+			return job, nil
+		}
+	}
+	if m.broken {
+		return nativeJob{}, errNativeJournal
+	}
+	if m.busy || len(m.jobs) >= nativeJobLimit || m.ctx.Err() != nil {
+		return nativeJob{}, errNativeBusy
+	}
+	if m.ready != nil && !m.ready() {
+		return nativeJob{}, errNativeBusy
+	}
+	retained := 0
+	for id, job := range m.jobs {
+		if !job.hasResult() {
+			if !job.finished.IsZero() {
+				job.result = nativeExecution{}
+				m.jobs[id] = job
+			}
+			continue
+		}
+		for _, a := range job.result.artifacts {
+			retained += len(a.data)
+		}
+	}
+	if retained > 3*nativeArtifactLimit {
+		return nativeJob{}, errNativeBusy
+	}
+	done := make(chan struct{})
+	job := nativeJob{nativeJobRecord: nativeJobRecord{
+		ID: rand.Text(), Owner: owner, RequestID: requestID, Digest: digest, Status: "starting",
+	}, done: done}
+	if err := m.append(job.nativeJobRecord); err != nil {
+		m.broken = true
+		return nativeJob{}, err
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, time.Duration(seconds)*time.Second)
+	job.stop = cancel
+	m.jobs[job.ID], m.busy = job, true
+	go m.execute(ctx, job, source, done)
+	return job, nil
+}
+
+func (m *nativeJobs) execute(ctx context.Context, job nativeJob, source string, done chan<- struct{}) {
+	defer close(done)
+	defer job.stop()
+	out := nativeExecution{Status: "not_started"}
+	m.mu.Lock()
+	if ctx.Err() == nil {
+		job.Status = "running"
+		m.jobs[job.ID] = job
+		m.mu.Unlock()
+		out = m.run(ctx, job.ID, source)
+		m.mu.Lock()
+	}
+	defer m.mu.Unlock()
+	status := out.Status
+	if !nativeTerminal(status) || (status != "not_started" && ctx.Err() != nil) {
+		status = "outcome_unknown"
+	}
+	job.Status = status
+	// The admission record alone recovers as unknown. Only trustworthy
+	// terminal evidence can clear the fence, and only after it is synced.
+	if status != "outcome_unknown" {
+		if err := m.append(job.nativeJobRecord); err != nil {
+			job.Status, m.broken = "outcome_unknown", true
+		}
+	}
+	job.stop = nil
+	job.result, job.finished = out, time.Now().UTC()
+	if job.Status != "succeeded" && job.Status != "failed" {
+		job.result.artifacts = nil
+	}
+	m.jobs[job.ID] = job
+	m.busy = job.Status == "outcome_unknown"
+}
+
+func (m *nativeJobs) cancel(owner, id string) (nativeJob, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok || job.Owner != owner {
+		return nativeJob{}, false
+	}
+	if job.stop != nil {
+		job.stop()
+		job.Status = "stopping"
+		m.jobs[id] = job
+	}
+	return job, true
+}
+
+func (m *nativeJobs) status(owner, id string) (nativeJob, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok || job.Owner != owner {
+		return nativeJob{}, false
+	}
+	return job, true
+}

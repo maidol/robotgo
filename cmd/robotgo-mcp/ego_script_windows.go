@@ -1,0 +1,152 @@
+// Copyright (c) 2016-2026 AtomAI, All rights reserved.
+//
+// See the COPYRIGHT file in the top-level directory of this distribution and at
+// https://github.com/go-vgo/robotgo/blob/master/LICENSE
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0>
+// This file may not be copied, modified, or distributed
+// except according to those terms.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/go-vgo/robotgo/cuse/ego"
+	"golang.org/x/sys/windows"
+)
+
+func prepareEgoScript(ctx context.Context, cfg config, deps Dependencies, runner egoSpaceRunner) (http.Handler, func(), error) {
+	r, ok := runner.(ego.WindowsRunner)
+	if !ok {
+		return nil, nil, errEgoState
+	}
+	raw := filepath.FromSlash(deps.Getenv("ROBOTGO_EGO_SCRIPT_WORKSPACE"))
+	workspace, err := openEgoScriptWorkspace(raw, r.StateDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	journal, err := openEgoScriptJournal(filepath.Join(r.StateDir, "native-jobs.jsonl"), cfg.initScriptJournal)
+	if err != nil {
+		workspace.Close()
+		return nil, nil, err
+	}
+	stop := egoActionGuard{stopPath: cfg.stopFile}
+	ready := func() bool {
+		stopped, err := stop.Stopped()
+		free, _, spaceErr := workspaceSpace(raw)
+		return err == nil && !stopped && spaceErr == nil && free >= 8<<20
+	}
+	tasks, wait, err := ego.OpenWindowsNativeService(ctx, r.CLI, journal, workspace.Name(), ready)
+	if err != nil {
+		journal.Close()
+		workspace.Close()
+		return nil, nil, err
+	}
+	return newEgoScriptHandler(tasks), func() { wait(); journal.Close(); workspace.Close() }, nil
+}
+
+func openEgoScriptWorkspace(path, state string) (*os.File, error) {
+	const setting = "robotgo-mcp: ROBOTGO_EGO_SCRIPT_WORKSPACE"
+	if path == "" {
+		return nil, errors.New(setting + " is not set")
+	}
+	if !localEgoPath(path) {
+		return nil, errors.New(setting + " must be an absolute path on a local fixed drive")
+	}
+	if filepath.Dir(path) == path {
+		return nil, errors.New(setting + " must be a subdirectory, not the drive root")
+	}
+	const sameVolume = setting + " must be on a different volume from the Ego state directory"
+	if strings.EqualFold(filepath.VolumeName(path), filepath.VolumeName(state)) {
+		return nil, errors.New(sameVolume)
+	}
+	stateVolume, err := scriptVolumeID(state)
+	if err != nil {
+		return nil, errors.New(setting + ": cannot identify the Ego state volume")
+	}
+	workspaceVolume, err := scriptVolumeID(path)
+	if err != nil {
+		return nil, errors.New(setting + ": cannot identify the workspace volume")
+	}
+	if strings.EqualFold(stateVolume, workspaceVolume) {
+		return nil, errors.New(sameVolume)
+	}
+	_, size, err := workspaceSpace(path)
+	if err != nil {
+		return nil, errors.New(setting + ": cannot read the workspace volume capacity")
+	}
+	if size < 64<<20 || size > 512<<20 {
+		return nil, fmt.Errorf("%s volume capacity must be 64–512 MiB; measured %.2f MiB", setting, float64(size)/(1<<20))
+	}
+	workspace, err := openEgoState(path)
+	if err != nil {
+		return nil, errors.New(setting + ": cannot open or create a private workspace directory; check the parent directory, ACL, and reparse points")
+	}
+	return workspace, nil
+}
+
+func scriptVolumeID(path string) (string, error) {
+	root, err := windows.UTF16PtrFromString(filepath.VolumeName(path) + `\`)
+	if err != nil {
+		return "", err
+	}
+	var name [128]uint16
+	err = windows.GetVolumeNameForVolumeMountPoint(root, &name[0], uint32(len(name)))
+	return windows.UTF16ToString(name[:]), err
+}
+
+func workspaceSpace(path string) (free, total uint64, err error) {
+	root, err := windows.UTF16PtrFromString(filepath.VolumeName(path) + `\`)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = windows.GetDiskFreeSpaceEx(root, &free, &total, nil)
+	return
+}
+
+func openEgoScriptJournal(path string, initialize bool) (*os.File, error) {
+	const journal = "robotgo-mcp: native-jobs.jsonl"
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, errors.New(journal + " has an invalid path")
+	}
+	mode := uint32(windows.OPEN_EXISTING)
+	if initialize {
+		mode = windows.CREATE_NEW // Do not truncate, replace, or reopen existing state.
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ, nil,
+		mode, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		switch {
+		case initialize && (errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS)):
+			return nil, errors.New(journal + " already exists; remove --init-ego-script-journal to use the existing journal")
+		case !initialize && errors.Is(err, windows.ERROR_FILE_NOT_FOUND):
+			return nil, errors.New(journal + " is missing; use --init-ego-script-journal only on first setup, never to replace lost state")
+		case errors.Is(err, windows.ERROR_SHARING_VIOLATION):
+			return nil, errors.New(journal + " is in use; stop the other instance or writer before starting")
+		case errors.Is(err, windows.ERROR_ACCESS_DENIED):
+			return nil, errors.New(journal + " access denied; check the startup account and file permissions")
+		default:
+			return nil, errors.New(journal + " could not be opened")
+		}
+	}
+	var info windows.ByHandleFileInformation
+	if !exactEgoPath(h, path, false) || windows.GetFileInformationByHandle(h, &info) != nil || info.NumberOfLinks != 1 {
+		windows.CloseHandle(h)
+		return nil, errors.New(journal + " must be a regular local file without links or reparse redirection")
+	}
+	f := os.NewFile(uintptr(h), path)
+	if initialize && f.Sync() != nil {
+		f.Close()
+		return nil, errors.New(journal + " was created but could not be flushed; check storage before restarting")
+	}
+	return f, nil
+}
