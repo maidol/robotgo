@@ -112,7 +112,63 @@ func workspaceSpace(path string) (free, total uint64, err error) {
 	return
 }
 
+func openEgoRecoveryState(deps Dependencies) (*os.File, error) {
+	base, err := deps.UserConfigDir()
+	if err != nil || !localEgoPath(filepath.FromSlash(base)) {
+		return nil, errEgoState
+	}
+	return openExistingEgoState(filepath.Join(base, "robotgo-mcp-ego-space"))
+}
+
+func applyEgoScriptRecovery(jobID, effect, reason string, deps Dependencies) error {
+	token := windows.GetCurrentProcessToken()
+	if !token.IsElevated() {
+		return errors.New("robotgo-mcp: recovery apply requires an elevated Windows administrator")
+	}
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return errors.New("robotgo-mcp: cannot identify the Windows operator")
+	}
+	state, err := openEgoRecoveryState(deps)
+	if err != nil {
+		return err
+	}
+	defer state.Close()
+	journal, err := openEgoScriptJournal(filepath.Join(state.Name(), "native-jobs.jsonl"), false)
+	if err != nil {
+		return err
+	}
+	defer journal.Close()
+	return ego.ApplyAdministratorNativeRecovery(journal, jobID, user.User.Sid.String(), effect, reason, func() (string, error) {
+		observation := scanEgoHosts().observation()
+		if observation != "no_candidates_observed" {
+			return "", fmt.Errorf("robotgo-mcp: recovery refused: ego_hosts=%s", observation)
+		}
+		return observation, nil
+	})
+}
+
+func inspectEgoScriptRecovery(jobID string, deps Dependencies) (string, bool, error) {
+	state, err := openEgoRecoveryState(deps)
+	if err != nil {
+		return "", false, err
+	}
+	defer state.Close()
+	// Windows checks sharing in both directions: a read-only handle that
+	// does not share writes excludes the service's write handle.
+	journal, err := openEgoScriptJournalHandle(filepath.Join(state.Name(), "native-jobs.jsonl"), false, windows.GENERIC_READ)
+	if err != nil {
+		return "", false, err
+	}
+	defer journal.Close()
+	return ego.InspectNativeScriptJournal(journal, jobID)
+}
+
 func openEgoScriptJournal(path string, initialize bool) (*os.File, error) {
+	return openEgoScriptJournalHandle(path, initialize, windows.GENERIC_READ|windows.GENERIC_WRITE)
+}
+
+func openEgoScriptJournalHandle(path string, initialize bool, access uint32) (*os.File, error) {
 	const journal = "robotgo-mcp: native-jobs.jsonl"
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -122,7 +178,7 @@ func openEgoScriptJournal(path string, initialize bool) (*os.File, error) {
 	if initialize {
 		mode = windows.CREATE_NEW // Do not truncate, replace, or reopen existing state.
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ, nil,
+	h, err := windows.CreateFile(name, access, windows.FILE_SHARE_READ, nil,
 		mode, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		switch {

@@ -38,6 +38,12 @@ var (
 type nativeJobRecord struct {
 	ID, Owner, RequestID, Status string
 	Digest                       [sha256.Size]byte
+	admissionSHA256              [sha256.Size]byte
+	fenceReleased                bool
+}
+
+func (j nativeJobRecord) fencesSlot() bool {
+	return j.Status == "outcome_unknown" && !j.fenceReleased
 }
 
 type nativeJob struct {
@@ -101,7 +107,7 @@ func restoreNativeJobs(ctx context.Context, records map[string]nativeJobRecord, 
 	m := &nativeJobs{ctx: ctx, run: run, jobs: make(map[string]nativeJob, len(records))}
 	for id, r := range records {
 		m.jobs[id] = nativeJob{nativeJobRecord: r}
-		m.busy = m.busy || r.Status == "outcome_unknown"
+		m.busy = m.busy || r.fencesSlot()
 	}
 	return m
 }
@@ -123,12 +129,22 @@ func readNativeJobRecords(r io.Reader) (map[string]nativeJobRecord, error) {
 		if err == io.EOF && len(line) == 0 {
 			return jobs, nil
 		}
+		var kind struct{ Type string }
+		if err != nil || json.Unmarshal(line, &kind) != nil {
+			return nil, errNativeJournal
+		}
+		if kind.Type != "" {
+			if !replayNativeRecovery(jobs, line) {
+				return nil, errNativeJournal
+			}
+			continue
+		}
 		var r nativeJobRecord
-		if err != nil || json.Unmarshal(line, &r) != nil || r.ID == "" || r.Owner == "" || r.RequestID == "" {
+		if json.Unmarshal(line, &r) != nil || r.ID == "" || r.Owner == "" || r.RequestID == "" {
 			return nil, errNativeJournal
 		}
 		if old, exists := jobs[r.ID]; exists {
-			if old.Status != "outcome_unknown" || !nativeTerminal(r.Status) || old.Owner != r.Owner || old.RequestID != r.RequestID || old.Digest != r.Digest {
+			if !old.fencesSlot() || !nativeTerminal(r.Status) || old.Owner != r.Owner || old.RequestID != r.RequestID || old.Digest != r.Digest {
 				return nil, errNativeJournal
 			}
 		} else {
@@ -136,14 +152,29 @@ func readNativeJobRecords(r io.Reader) (map[string]nativeJobRecord, error) {
 				return nil, errNativeJournal
 			}
 			for _, old := range jobs {
-				if old.Status == "outcome_unknown" || (old.Owner == r.Owner && old.RequestID == r.RequestID) {
+				if old.fencesSlot() || (old.Owner == r.Owner && old.RequestID == r.RequestID) {
 					return nil, errNativeJournal
 				}
 			}
 			r.Status = "outcome_unknown"
+			r.admissionSHA256 = sha256.Sum256(line)
 		}
 		jobs[r.ID] = r
 	}
+}
+
+// InspectNativeScriptJournal reports the recorded outcome and whether this job
+// fences admission. The caller must exclude journal writers during inspection.
+func InspectNativeScriptJournal(r io.Reader, jobID string) (state string, fenced bool, err error) {
+	jobs, err := readNativeJobRecords(r)
+	if err != nil {
+		return "", false, err
+	}
+	job, ok := jobs[jobID]
+	if !ok {
+		return "", false, errors.New("native script job not found")
+	}
+	return job.Status, job.fencesSlot(), nil
 }
 
 func nativeTerminal(status string) bool {

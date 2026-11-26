@@ -79,6 +79,17 @@ func openEgoState(path string) (*os.File, error) {
 	if err := windows.CreateDirectory(name, &sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		return nil, errEgoState
 	}
+	return openExistingEgoState(path)
+}
+
+func openExistingEgoState(path string) (*os.File, error) {
+	if !localEgoPath(path) {
+		return nil, errEgoState
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, errEgoState
+	}
 	h, err := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)

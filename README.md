@@ -874,6 +874,33 @@ replay it, make a new key for the same operation, or delete the journal to clear
 the fence. This initial build has no online reset or journal rotation; omit
 `--ego-script` if the script service cannot safely admit more tasks.
 
+On Windows, stop RobotGo and run `robotgo-mcp ego-script-recovery inspect --job-id <id>`
+under the same Windows account. It reads the existing journal without starting
+Ego or changing any state. `fences_slot=true` identifies an unresolved task
+that blocks admission. A second line reports a Windows process snapshot:
+`candidates_present`, `inconclusive` (scan failure or unverified candidate), or
+`no_candidates_observed`. The last value does not prove that all Ego hosts
+stopped. Inspection does not release the slot.
+
+To recover offline without rebooting Windows, stop RobotGo and fully exit Ego.
+Do not relaunch either until recovery completes. In elevated PowerShell under the
+same Windows account, run (replace the job ID and reason):
+
+```powershell
+.\robotgo-mcp.exe ego-script-recovery apply --job-id JOB_ID --effect-review read-only --reason 'Public read-only task; Ego fully exited' --confirm-ego-exited
+```
+
+Use `read-only` only for a known read-only task; use `verified` only after checking
+any external effects in the affected system. Do not recover if those effects are
+uncertain. The command checks elevation, holds the journal's exclusive write
+handle, and refuses if the process scan finds a candidate or is inconclusive.
+An empty scan is not proof of host exit: this is an administrator attestation
+recorded in the journal, not an automatic host-exit verification. The record
+releases the slot without changing the task's `outcome_unknown` or replaying it.
+Use the updated binary when restarting the service; older versions cannot read
+the recovery record. If a write or sync fails, keep the service stopped and do
+not edit or replace the journal.
+
 ## Authors
 
 - [The author is Evans](https://github.com/vcaesar)

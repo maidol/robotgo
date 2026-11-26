@@ -29,6 +29,14 @@ func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File,
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, r := range records {
+		if r.fenceReleased {
+			if err := journal.Sync(); err != nil {
+				return nil, nil, errNativeJournal
+			}
+			break
+		}
+	}
 	if _, err := journal.Seek(0, io.SeekEnd); err != nil {
 		return nil, nil, errNativeJournal
 	}

@@ -13,10 +13,82 @@ package ego
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestApplyNativeRecoveryPreservesOutcome(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	const admitted = `{"ID":"job","Owner":"operator","RequestID":"first","Status":"starting"}` + "\n"
+	if err := os.WriteFile(path, []byte(admitted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	proof := nativeRecoveryProof{Operator: "operator", EffectReview: "read-only", Reason: "reviewed", Verifier: "fixture", EvidenceSHA256: strings.Repeat("a", 64)}
+	denied := func() (nativeRecoveryProof, error) { return proof, errors.New("host still live") }
+	if err := applyNativeRecovery(f, "job", denied); err == nil {
+		t.Fatal("recovered despite failed verification")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != admitted {
+		t.Fatal("rejected recovery changed journal", err)
+	}
+	if err := ApplyAdministratorNativeRecovery(f, "job", "operator", "read-only", "reviewed", func() (string, error) {
+		return "no_candidates_observed", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(b), "manual_recovery") != 1 || !strings.Contains(string(b), "windows-administrator-attestation-v1") {
+		t.Fatal("expected one recovery record", err)
+	}
+	if err := applyNativeRecovery(f, "job", denied); err != nil {
+		t.Fatal("already recovered job should not re-verify", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(b) {
+		t.Fatal("repeat changed journal", err)
+	}
+	state, fenced, err := InspectNativeScriptJournal(strings.NewReader(string(b)), "job")
+	if err != nil || state != "outcome_unknown" || fenced {
+		t.Fatalf("state = %q, fenced = %v, error = %v", state, fenced, err)
+	}
+	second := strings.ReplaceAll(strings.ReplaceAll(admitted, `"job"`, `"second"`), `"first"`, `"second"`)
+	for _, corrupt := range []string{strings.TrimSuffix(string(b), "\n"), strings.Replace(string(b), admitted, strings.Replace(admitted, `"operator"`, `"other"`, 1), 1), string(b) + strings.TrimPrefix(string(b), admitted)} {
+		if _, err := readNativeJobRecords(strings.NewReader(corrupt)); err == nil {
+			t.Fatal("accepted incomplete, mismatched, or duplicate recovery")
+		}
+	}
+	jobs, err := readNativeJobRecords(strings.NewReader(string(b) + second))
+	if err != nil || jobs["job"].fencesSlot() || !jobs["second"].fencesSlot() {
+		t.Fatal("new admission did not preserve separate old and new fence states", err)
+	}
+}
+
+func TestInspectNativeScriptJournal(t *testing.T) {
+	const admitted = `{"ID":"job","Owner":"private-owner","RequestID":"private-request","Status":"starting"}` + "\n"
+	for _, tc := range []struct {
+		name, journal, id, state string
+		fenced, wantError        bool
+	}{
+		{"unresolved", admitted, "job", "outcome_unknown", true, false},
+		{"terminal", admitted + strings.Replace(admitted, `"starting"`, `"succeeded"`, 1), "job", "succeeded", false, false},
+		{"missing", admitted, "other", "", false, true},
+		{"truncated", strings.TrimSuffix(admitted, "\n"), "job", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, fenced, err := InspectNativeScriptJournal(strings.NewReader(tc.journal), tc.id)
+			if (err != nil) != tc.wantError || state != tc.state || fenced != tc.fenced {
+				t.Fatalf("state = %q, fenced = %v, error = %v", state, fenced, err)
+			}
+		})
+	}
+}
 
 func TestNativeJobsCancelRetainsFence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.jsonl")

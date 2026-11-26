@@ -27,6 +27,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestRecoveryApplyRequiresExplicitAttestation(t *testing.T) {
+	for _, args := range [][]string{
+		{"apply", "--job-id", "job", "--effect-review", "read-only", "--reason", "reviewed"},
+		{"apply", "--job-id", "job", "--effect-review", "unknown", "--reason", "reviewed", "--confirm-ego-exited"},
+	} {
+		var stderr bytes.Buffer
+		if code := runEgoScriptRecovery(args, io.Discard, &stderr, Dependencies{}); code != 2 || !strings.HasPrefix(stderr.String(), "usage:") {
+			t.Fatalf("incomplete apply = %d, %q", code, stderr.String())
+		}
+	}
+}
+
 type startupTestDriver struct{}
 
 func (*startupTestDriver) ScreenSize() (int, int)                      { return 1920, 1080 }

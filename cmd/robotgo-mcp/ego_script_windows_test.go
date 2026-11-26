@@ -16,6 +16,23 @@ import (
 	"testing"
 )
 
+func TestEgoHostInventoryNeverTreatsEmptyAsExitProof(t *testing.T) {
+	for _, tc := range []struct {
+		inventory egoHostInventory
+		want      string
+	}{
+		{egoHostInventory{}, "no_candidates_observed"},
+		{egoHostInventory{hosts: 1}, "candidates_present"},
+		{egoHostInventory{launchers: 1}, "candidates_present"},
+		{egoHostInventory{unverified: 1}, "inconclusive"},
+		{egoHostInventory{scanFailed: true}, "inconclusive"},
+	} {
+		if got := tc.inventory.observation(); got != tc.want {
+			t.Errorf("%+v: observation = %q, want %q", tc.inventory, got, tc.want)
+		}
+	}
+}
+
 func TestEgoScriptWorkspaceStartupDiagnostics(t *testing.T) {
 	state := t.TempDir()
 	volume := filepath.VolumeName(state)
@@ -59,6 +76,49 @@ func TestEgoScriptJournalExplicitInitNeverOverwrites(t *testing.T) {
 	b, err := os.ReadFile(path)
 	if err != nil || string(b) != "existing task record\n" {
 		t.Fatal("initializer modified the existing journal", err)
+	}
+}
+
+func TestEgoScriptRecoveryInspectIsReadOnlyAndOffline(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(base, "robotgo-mcp-ego-space")
+	deps := Dependencies{UserConfigDir: func() (string, error) { return base, nil }}
+	if _, _, err := inspectEgoScriptRecovery("job", deps); err == nil {
+		t.Fatal("accepted missing state directory")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("inspection created a state directory or stat failed", err)
+	}
+	state, err := openEgoState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	path = filepath.Join(path, "native-jobs.jsonl")
+	journal, err := openEgoScriptJournal(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	const record = `{"ID":"job","Owner":"owner","RequestID":"request","Status":"starting"}` + "\n"
+	if _, err := journal.WriteString(record); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inspectEgoScriptRecovery("job", deps); err == nil {
+		t.Fatal("inspection admitted while writer held the journal")
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	status, fenced, err := inspectEgoScriptRecovery("job", deps)
+	if err != nil || status != "outcome_unknown" || !fenced {
+		t.Fatalf("inspection = %q, %v, %v", status, fenced, err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != record {
+		t.Fatal("inspection modified the journal or read failed", err)
 	}
 }
 

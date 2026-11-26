@@ -19,6 +19,16 @@ import (
 	"net/http"
 )
 
+func applyEgoScriptRecovery(string, string, string, Dependencies) error {
+	return errors.New("robotgo-mcp: Ego script recovery apply requires Windows")
+}
+
+func inspectEgoHosts() string { return "ego_hosts=inconclusive" }
+
+func inspectEgoScriptRecovery(string, Dependencies) (string, bool, error) {
+	return "", false, errors.New("robotgo-mcp: Ego script recovery inspection requires Windows")
+}
+
 func prepareEgoScript(context.Context, config, Dependencies, egoSpaceRunner) (http.Handler, func(), error) {
 	return nil, nil, errors.New("robotgo-mcp: Ego native scripts require Windows loopback HTTP")
 }

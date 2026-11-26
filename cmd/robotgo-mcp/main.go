@@ -396,5 +396,46 @@ func (dryRunDriver) PasteKeys() error               { return nil }
 func (dryRunDriver) Scroll(int, string) error       { return nil }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, Dependencies{}))
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "ego-script-recovery" {
+		os.Exit(runEgoScriptRecovery(args[1:], os.Stdout, os.Stderr, completeDependencies(Dependencies{})))
+	}
+	os.Exit(run(args, os.Stdin, os.Stdout, os.Stderr, Dependencies{}))
+}
+
+func runEgoScriptRecovery(args []string, stdout, stderr io.Writer, deps Dependencies) int {
+	if len(args) > 0 && args[0] == "apply" {
+		flags := flag.NewFlagSet("ego-script-recovery apply", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		job := flags.String("job-id", "", "target job")
+		effect := flags.String("effect-review", "", "read-only or verified")
+		reason := flags.String("reason", "", "audit reason")
+		confirmed := flags.Bool("confirm-ego-exited", false, "administrator attests Ego was fully exited")
+		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || strings.TrimSpace(*job) == "" || len(*job) > 128 ||
+			(*effect != "read-only" && *effect != "verified") || strings.TrimSpace(*reason) == "" || len(*reason) > 256 || !*confirmed {
+			fmt.Fprintln(stderr, "usage: robotgo-mcp ego-script-recovery apply --job-id <id> --effect-review <read-only|verified> --reason <reason> --confirm-ego-exited")
+			return 2
+		}
+		if err := applyEgoScriptRecovery(*job, *effect, *reason, deps); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if _, err := fmt.Fprintln(stdout, "state=outcome_unknown fences_slot=false recovery=administrator_attestation"); err != nil {
+			return 1
+		}
+		return 0
+	}
+	if len(args) != 3 || args[0] != "inspect" || args[1] != "--job-id" || strings.TrimSpace(args[2]) == "" {
+		fmt.Fprintln(stderr, "usage: robotgo-mcp ego-script-recovery inspect --job-id <id>")
+		return 2
+	}
+	state, fenced, err := inspectEgoScriptRecovery(args[2], deps)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if _, err := fmt.Fprintf(stdout, "state=%s fences_slot=%t recovery_apply=administrator_attestation_required\n%s\n", state, fenced, inspectEgoHosts()); err != nil {
+		return 1
+	}
+	return 0
 }
