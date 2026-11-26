@@ -38,8 +38,14 @@ var (
 type nativeJobRecord struct {
 	ID, Owner, RequestID, Status string
 	Digest                       [sha256.Size]byte
+	LaunchTracked                bool `json:",omitempty"`
 	admissionSHA256              [sha256.Size]byte
 	fenceReleased                bool
+	launchIntent                 bool
+}
+
+type nativeLaunchRecord struct {
+	Type, TargetJobID string
 }
 
 func (j nativeJobRecord) fencesSlot() bool {
@@ -133,6 +139,19 @@ func readNativeJobRecords(r io.Reader) (map[string]nativeJobRecord, error) {
 		if err != nil || json.Unmarshal(line, &kind) != nil {
 			return nil, errNativeJournal
 		}
+		if kind.Type == nativeLaunchType {
+			var launch nativeLaunchRecord
+			if json.Unmarshal(line, &launch) != nil {
+				return nil, errNativeJournal
+			}
+			job, ok := jobs[launch.TargetJobID]
+			if !ok || !job.fencesSlot() || !job.LaunchTracked || job.launchIntent {
+				return nil, errNativeJournal
+			}
+			job.launchIntent = true
+			jobs[job.ID] = job
+			continue
+		}
 		if kind.Type != "" {
 			if !replayNativeRecovery(jobs, line) {
 				return nil, errNativeJournal
@@ -144,7 +163,8 @@ func readNativeJobRecords(r io.Reader) (map[string]nativeJobRecord, error) {
 			return nil, errNativeJournal
 		}
 		if old, exists := jobs[r.ID]; exists {
-			if !old.fencesSlot() || !nativeTerminal(r.Status) || old.Owner != r.Owner || old.RequestID != r.RequestID || old.Digest != r.Digest {
+			if !old.fencesSlot() || !nativeTerminal(r.Status) || old.Owner != r.Owner || old.RequestID != r.RequestID || old.Digest != r.Digest ||
+				old.LaunchTracked != r.LaunchTracked || (old.LaunchTracked && !old.launchIntent && r.Status != "not_started") {
 				return nil, errNativeJournal
 			}
 		} else {
@@ -185,7 +205,7 @@ func nativeTerminal(status string) bool {
 	return false
 }
 
-func (m *nativeJobs) append(r nativeJobRecord) error {
+func (m *nativeJobs) append(r any) error {
 	if m.journal != nil {
 		if err := json.NewEncoder(m.journal).Encode(r); err != nil || m.journal.Sync() != nil {
 			return errNativeJournal
@@ -251,7 +271,7 @@ func (m *nativeJobs) start(owner, requestID, source string, seconds int) (native
 	}
 	done := make(chan struct{})
 	job := nativeJob{nativeJobRecord: nativeJobRecord{
-		ID: rand.Text(), Owner: owner, RequestID: requestID, Digest: digest, Status: "starting",
+		ID: rand.Text(), Owner: owner, RequestID: requestID, Digest: digest, Status: "starting", LaunchTracked: true,
 	}, done: done}
 	if err := m.append(job.nativeJobRecord); err != nil {
 		m.broken = true
@@ -270,11 +290,18 @@ func (m *nativeJobs) execute(ctx context.Context, job nativeJob, source string, 
 	out := nativeExecution{Status: "not_started"}
 	m.mu.Lock()
 	if ctx.Err() == nil {
-		job.Status = "running"
-		m.jobs[job.ID] = job
-		m.mu.Unlock()
-		out = m.run(ctx, job.ID, source)
-		m.mu.Lock()
+		// Never call the runner until the launch intent is durable. After a
+		// restart the marker means the runner may have been called.
+		if err := m.append(nativeLaunchRecord{Type: nativeLaunchType, TargetJobID: job.ID}); err != nil {
+			m.broken = true
+			out.Status = "outcome_unknown"
+		} else {
+			job.Status = "running"
+			m.jobs[job.ID] = job
+			m.mu.Unlock()
+			out = m.run(ctx, job.ID, source)
+			m.mu.Lock()
+		}
 	}
 	defer m.mu.Unlock()
 	status := out.Status

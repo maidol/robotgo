@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func prepareEgoScript(ctx context.Context, cfg config, deps Dependencies, runner egoSpaceRunner) (http.Handler, func(), error) {
+func prepareEgoScript(ctx context.Context, cfg config, deps Dependencies, runner egoSpaceRunner, stderr io.Writer) (http.Handler, func(), error) {
 	r, ok := runner.(ego.WindowsRunner)
 	if !ok {
 		return nil, nil, errEgoState
@@ -44,7 +45,9 @@ func prepareEgoScript(ctx context.Context, cfg config, deps Dependencies, runner
 		free, _, spaceErr := workspaceSpace(raw)
 		return err == nil && !stopped && spaceErr == nil && free >= 8<<20
 	}
-	tasks, wait, err := ego.OpenWindowsNativeService(ctx, r.CLI, journal, workspace.Name(), ready)
+	tasks, wait, err := ego.OpenWindowsNativeService(ctx, r.CLI, journal, workspace.Name(), ready, func(jobID, decision, reason string) {
+		fmt.Fprintf(stderr, "robotgo-mcp: ego_script_startup_recovery job_id=%q decision=%s reason=%s\n", jobID, decision, reason)
+	})
 	if err != nil {
 		journal.Close()
 		workspace.Close()

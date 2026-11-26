@@ -869,10 +869,21 @@ connections to the same URL, not two servers or ports.
 
 Results and artifact snapshots are available for up to 30 minutes while the
 process stays running. The journal caps admissions at 256; it never evicts an
-unresolved task. `outcome_unknown` keeps the slot fenced across restart. Do not
-replay it, make a new key for the same operation, or delete the journal to clear
-the fence. This initial build has no online reset or journal rotation; omit
-`--ego-script` if the script service cannot safely admit more tasks.
+unresolved task. Do not replay an `outcome_unknown` job, make a new key for the
+same operation, or delete the journal to clear the fence. There is no online
+reset or journal rotation; omit `--ego-script` if the script service cannot
+safely admit more tasks.
+
+On startup, Windows RobotGo checks the journal before accepting native scripts.
+For new-format jobs, RobotGo records and flushes a launch-intent marker before
+calling the Ego runner. If a valid journal has an unresolved new-format job
+without that marker, RobotGo durably records `startup_recovery` and releases
+its fence. The original job remains `outcome_unknown` and is not replayed.
+A legacy admission or a recorded launch intent keeps the slot fenced; an empty
+process snapshot or late receipt does not change that. Startup reports the job
+ID, decision, and reason on stderr as `ego_script_startup_recovery`. Invalid
+journals or failed recovery writes/flushes prevent native-script startup.
+Older binaries do not support the new journal records.
 
 On Windows, stop RobotGo and run `robotgo-mcp ego-script-recovery inspect --job-id <id>`
 under the same Windows account. It reads the existing journal without starting

@@ -20,7 +20,11 @@ import (
 	"time"
 )
 
-const nativeRecoveryType = "manual_recovery"
+const (
+	nativeRecoveryType        = "manual_recovery"
+	nativeStartupRecoveryType = "startup_recovery"
+	nativeLaunchType          = "launch_intent"
+)
 
 var errNativeRecovery = errors.New("native script manual recovery refused")
 
@@ -55,11 +59,23 @@ func (p nativeRecoveryProof) valid() bool {
 
 func replayNativeRecovery(jobs map[string]nativeJobRecord, line []byte) bool {
 	var r nativeRecoveryRecord
-	if json.Unmarshal(line, &r) != nil || r.Type != nativeRecoveryType || r.Version != 1 || r.RecoveredAt.IsZero() || !r.Proof.valid() {
+	if json.Unmarshal(line, &r) != nil || r.Version != 1 || r.RecoveredAt.IsZero() {
 		return false
 	}
 	job, ok := jobs[r.TargetJobID]
 	if !ok || !job.fencesSlot() || r.AdmissionSHA256 != job.admissionSHA256 {
+		return false
+	}
+	switch r.Type {
+	case nativeRecoveryType:
+		if !r.Proof.valid() {
+			return false
+		}
+	case nativeStartupRecoveryType:
+		if !job.LaunchTracked || job.launchIntent || r.Proof != (nativeRecoveryProof{}) {
+			return false
+		}
+	default:
 		return false
 	}
 	job.fenceReleased = true
@@ -96,6 +112,62 @@ func ApplyAdministratorNativeRecovery(journal nativeRecoveryJournal, jobID, oper
 	})
 }
 
+// restoreNativeJournal runs before admission, under the exclusive journal handle.
+func restoreNativeJournal(journal nativeRecoveryJournal, logRecovery func(jobID, decision, reason string)) (map[string]nativeJobRecord, error) {
+	if _, err := journal.Seek(0, io.SeekStart); err != nil {
+		return nil, errNativeJournal
+	}
+	jobs, err := readNativeJobRecords(journal)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := journal.Seek(0, io.SeekEnd); err != nil {
+		return nil, errNativeJournal
+	}
+	// Flush any recovery already present before using it to admit new work.
+	for _, job := range jobs {
+		if job.fenceReleased {
+			if journal.Sync() != nil {
+				return nil, errNativeJournal
+			}
+			break
+		}
+	}
+	for id, job := range jobs {
+		if !job.fencesSlot() {
+			continue
+		}
+		decision, reason := "kept_fenced", "legacy_admission"
+		if job.LaunchTracked && job.launchIntent {
+			reason = "dispatch_may_have_started"
+		} else if job.LaunchTracked {
+			if writeNativeRecovery(journal, nativeStartupRecoveryType, job, nativeRecoveryProof{}) != nil || journal.Sync() != nil {
+				return nil, errNativeJournal
+			}
+			job.fenceReleased = true
+			jobs[id] = job
+			decision, reason = "released", "not_dispatched"
+		}
+		if logRecovery != nil {
+			logRecovery(id, decision, reason)
+		}
+	}
+	return jobs, nil
+}
+
+func writeNativeRecovery(w io.Writer, kind string, job nativeJobRecord, proof nativeRecoveryProof) error {
+	record := nativeRecoveryRecord{Type: kind, Version: 1, TargetJobID: job.ID,
+		AdmissionSHA256: job.admissionSHA256, RecoveredAt: time.Now().UTC(), Proof: proof}
+	line, err := json.Marshal(record)
+	if err != nil || len(line) >= 4096 {
+		return errNativeRecovery
+	}
+	if n, err := w.Write(append(line, '\n')); err != nil || n != len(line)+1 {
+		return errNativeJournal
+	}
+	return nil
+}
+
 // applyNativeRecovery requires a journal handle excluding all other writers.
 func applyNativeRecovery(journal nativeRecoveryJournal, jobID string, verify func() (nativeRecoveryProof, error)) error {
 	if _, err := journal.Seek(0, io.SeekStart); err != nil {
@@ -123,14 +195,8 @@ func applyNativeRecovery(journal nativeRecoveryJournal, jobID string, verify fun
 		if _, err := journal.Seek(0, io.SeekEnd); err != nil {
 			return errNativeJournal
 		}
-		record := nativeRecoveryRecord{Type: nativeRecoveryType, Version: 1, TargetJobID: job.ID,
-			AdmissionSHA256: job.admissionSHA256, RecoveredAt: time.Now().UTC(), Proof: proof}
-		line, err := json.Marshal(record)
-		if err != nil || len(line) >= 4096 {
-			return errNativeRecovery
-		}
-		if n, err := journal.Write(append(line, '\n')); err != nil || n != len(line)+1 {
-			return errNativeJournal
+		if err := writeNativeRecovery(journal, nativeRecoveryType, job, proof); err != nil {
+			return err
 		}
 	}
 	if err := journal.Sync(); err != nil {

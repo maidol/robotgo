@@ -155,7 +155,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 			var scriptHandler http.Handler
 			if runErr == nil && cfg.egoScript {
 				var closeScript func()
-				scriptHandler, closeScript, runErr = prepareEgoScript(rootCtx, cfg, deps, egoRunner)
+				scriptHandler, closeScript, runErr = prepareEgoScript(rootCtx, cfg, deps, egoRunner, stderr)
 				if closeScript != nil {
 					defer closeScript()
 				}

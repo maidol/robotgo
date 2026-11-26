@@ -13,12 +13,128 @@ package ego
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestStartupNativeRecovery(t *testing.T) {
+	const legacy = `{"ID":"job","Owner":"operator","RequestID":"first","Status":"starting"}` + "\n"
+	const tracked = `{"ID":"job","Owner":"operator","RequestID":"first","Status":"starting","LaunchTracked":true}` + "\n"
+	const dispatch = `{"Type":"launch_intent","TargetJobID":"job"}` + "\n"
+	for _, tc := range []struct {
+		name, input, decision, reason string
+		fenced, invalid               bool
+	}{
+		{"clean", "", "", "", false, false},
+		{"legacy", legacy, "kept_fenced", "legacy_admission", true, false},
+		{"before dispatch", tracked, "released", "not_dispatched", false, false},
+		{"after dispatch", tracked + dispatch, "kept_fenced", "dispatch_may_have_started", true, false},
+		{"truncated dispatch", tracked + strings.TrimSuffix(dispatch, "\n"), "", "", false, true},
+		{"duplicate dispatch", tracked + dispatch + dispatch, "", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := os.CreateTemp(t.TempDir(), "journal")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.WriteString(tc.input); err != nil {
+				t.Fatal(err)
+			}
+			var events []string
+			log := func(jobID, decision, reason string) {
+				events = append(events, jobID+" "+decision+" "+reason)
+			}
+			jobs, err := restoreNativeJournal(f, log)
+			if tc.invalid {
+				if !errors.Is(err, errNativeJournal) || len(events) != 0 {
+					t.Fatalf("invalid journal: jobs=%v err=%v events=%v", jobs, err, events)
+				}
+				return
+			}
+			if err != nil || jobs["job"].fencesSlot() != tc.fenced {
+				t.Fatalf("restore: jobs=%v err=%v", jobs, err)
+			}
+			want := ""
+			if tc.decision != "" {
+				want = "job " + tc.decision + " " + tc.reason
+			}
+			if strings.Join(events, ";") != want {
+				t.Fatalf("events=%v, want %q", events, want)
+			}
+			b, err := os.ReadFile(f.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.decision != "released" {
+				if string(b) != tc.input {
+					t.Fatal("journal changed without an automatic recovery")
+				}
+				return
+			}
+			if jobs["job"].Status != "outcome_unknown" || !strings.Contains(string(b), `"Type":"startup_recovery"`) {
+				t.Fatal("release must be recorded without changing the original outcome")
+			}
+			events = nil
+			jobs, err = restoreNativeJournal(f, log)
+			after, readErr := os.ReadFile(f.Name())
+			if err != nil || readErr != nil || jobs["job"].fencesSlot() || len(events) != 0 || string(after) != string(b) {
+				t.Fatalf("second startup not idempotent: err=%v readErr=%v events=%v", err, readErr, events)
+			}
+		})
+	}
+}
+
+type recoverySyncError struct{ *os.File }
+
+func (recoverySyncError) Sync() error { return io.ErrClosedPipe }
+
+func TestStartupNativeRecoveryDoesNotReleaseBeforeSync(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "journal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	const tracked = `{"ID":"job","Owner":"operator","RequestID":"first","Status":"starting","LaunchTracked":true}` + "\n"
+	if _, err := f.WriteString(tracked); err != nil {
+		t.Fatal(err)
+	}
+	log := func(_, _, _ string) { t.Error("logged release despite failed sync") }
+	for _, attempt := range []string{"append recovery", "replay unflushed recovery"} {
+		if jobs, err := restoreNativeJournal(recoverySyncError{f}, log); jobs != nil || !errors.Is(err, errNativeJournal) {
+			t.Fatalf("%s: jobs=%v err=%v", attempt, jobs, err)
+		}
+	}
+}
+
+func TestNativeLaunchIsJournaledBeforeRunner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	seen := make(chan bool, 1)
+	m, err := openNativeJobs(t.Context(), path, func(_ context.Context, id, _ string) nativeExecution {
+		jobs, err := readNativeJobs(path)
+		seen <- err == nil && jobs[id].launchIntent
+		return nativeExecution{Status: "succeeded"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := m.start("operator", "first", "fixture", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-job.done:
+		if !<-seen {
+			t.Fatal("runner called before writing launch intent")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not finish")
+	}
+}
 
 func TestApplyNativeRecoveryPreservesOutcome(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal")

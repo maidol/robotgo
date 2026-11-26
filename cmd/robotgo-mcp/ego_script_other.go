@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 )
 
@@ -29,6 +30,6 @@ func inspectEgoScriptRecovery(string, Dependencies) (string, bool, error) {
 	return "", false, errors.New("robotgo-mcp: Ego script recovery inspection requires Windows")
 }
 
-func prepareEgoScript(context.Context, config, Dependencies, egoSpaceRunner) (http.Handler, func(), error) {
+func prepareEgoScript(context.Context, config, Dependencies, egoSpaceRunner, io.Writer) (http.Handler, func(), error) {
 	return nil, nil, errors.New("robotgo-mcp: Ego native scripts require Windows loopback HTTP")
 }

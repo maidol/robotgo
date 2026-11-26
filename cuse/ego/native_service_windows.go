@@ -24,21 +24,10 @@ import (
 // OpenWindowsNativeService loads a provisioned journal. The caller must hold
 // the exclusive journal lock and supply an account-private bounded workspace.
 // Close cancels the waiter and waits before the caller releases those handles.
-func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File, workspace string, ready func() bool) (*NativeService, func(), error) {
-	records, err := readNativeJobRecords(journal)
+func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File, workspace string, ready func() bool, logRecovery func(jobID, decision, reason string)) (*NativeService, func(), error) {
+	records, err := restoreNativeJournal(journal, logRecovery)
 	if err != nil {
 		return nil, nil, err
-	}
-	for _, r := range records {
-		if r.fenceReleased {
-			if err := journal.Sync(); err != nil {
-				return nil, nil, errNativeJournal
-			}
-			break
-		}
-	}
-	if _, err := journal.Seek(0, io.SeekEnd); err != nil {
-		return nil, nil, errNativeJournal
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	m := restoreNativeJobs(ctx, records, func(ctx context.Context, _, source string) nativeExecution {
