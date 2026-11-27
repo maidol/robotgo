@@ -15,6 +15,16 @@ function webURL(value) {
   } catch { return false; }
 }
 
+function tabDisplayURL(value) {
+  if (value === 'chrome://newtab/') return value;
+  if (typeof value !== 'string') return '';
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol)) return '';
+    return (url.origin + url.pathname).slice(0,256);
+  } catch { return ''; }
+}
+
 // Space metadata comes from Ego, never from a page. Recovery uses the
 // persisted random title to find a candidate and opens it only by numeric ID.
 class SpaceFailure extends Error {}
@@ -59,7 +69,8 @@ async function requireSpace(id, title) {
 async function pinnedDocument(page, url) {
   const frame = async () => {
     const {frame} = (await page.cdp('Page.getFrameTree')).frameTree ?? {};
-    if (!frame?.id || !frame.loaderId || frame.parentId || frame.url !== url) throw new Error('document');
+    // CDP reports the fragment separately; keep the full URL in the binding.
+    if (!frame?.id || !frame.loaderId || frame.parentId || frame.url + (frame.urlFragment ?? '') !== url) throw new Error('document');
     return JSON.stringify([frame.id,frame.loaderId]);
   };
   const id = await frame();
@@ -212,7 +223,7 @@ export async function runSpace(p, noStop) {
       try {
         const tabs = await task.tabs();
         return ok(chunks(tabs.slice(0,16).map(t =>
-          JSON.stringify({tab:String(t.label ?? '').slice(0,128),url:String(t.url ?? '').slice(0,256)})).join('\n')));
+          JSON.stringify({tab:String(t.label ?? '').slice(0,128),url:tabDisplayURL(t.url)})).join('\n')));
       } catch { return fail('tabs_unavailable'); }
     }
     const tabs = await task.tabs();

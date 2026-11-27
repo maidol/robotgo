@@ -73,22 +73,25 @@ import { runSpace } from './space.mjs';
 const nonce = '0123456789abcdef0123456789abcdef';
 const url = 'https://example.test/';
 const read = {action:'read'}, click = {action:'click',element:'apply'};
-let mode, loader, calls;
+let mode, loader, calls, fragment, tabURL = url;
 const page = {cdp: async (method, args) => {
-  if (method === 'Page.getFrameTree') return {frameTree:{frame:{id:'one',loaderId:String(loader),url}}};
+  if (method === 'Page.getFrameTree') return {frameTree:{frame:{id:'one',loaderId:String(loader),url,urlFragment:fragment}}};
   if (method === 'DOM.getDocument') return {root:{nodeType:9,backendNodeId:1}};
   if (method === 'DOM.resolveNode') return {object:{objectId:'doc'}};
   assert.equal(method, 'Runtime.callFunctionOn');
   assert.equal(args.objectId, 'doc');
   const {op} = args.arguments[0].value;
   calls.push(op);
-  if (op === 'read') return {result:{value:{text:mode === 'large' ? '汉'.repeat(1000) : 'observed-'+calls.length}}};
+  if (op === 'read') {
+    if (mode === 'changed-fragment') fragment = '#other';
+    return {result:{value:{text:mode === 'large' ? '汉'.repeat(1000) : 'observed-'+calls.length}}};
+  }
   if (mode === 'changed') loader++;
   if (mode === 'error') throw Error('post-send');
   return {result:{value:mode === 'denied' ? 'denied' : 'ok'}};
 }};
 globalThis.listTaskSpaces = async () => [{id:3,ownership:'agent',title:'RobotGo dedicated '+nonce}];
-globalThis.taskSpace = async id => ({spaceId:id,tabs:async () => [{label:'p1',targetId:'target',url,page}]});
+globalThis.taskSpace = async id => ({spaceId:id,tabs:async () => [{label:'p1',targetId:'target',url:tabURL,page}]});
 const packet = {nonce,spaceId:3,op:'batch',tab:'p1',stopPath:'fixture'};
 for (const [fault,status,completed,state,expected] of [
   ['ok','ok',3,undefined,['read','click','read']],
@@ -119,6 +122,37 @@ const bounded = await runSpace({...packet,actions:[read,read,click]}, async () =
 const receipt = JSON.parse(Object.values(bounded.values).join(''));
 assert.equal(receipt.completed,3);
 assert.deepEqual(receipt.reads,[{step:1,data:{text:'汉'.repeat(1000)}},{step:2,data:null}]);
+
+// CDP splits the fragment out of frame.url, while Ego reports the full tab URL.
+const readPacket = {...packet,op:'read'};
+tabURL = url + '#inbox';
+for (const [name, initial, expectedStatus, expectedCalls] of [
+  ['matching-fragment','#inbox','ok',['read']],
+  ['wrong-fragment','#other','denied',[]],
+  ['changed-fragment','#inbox','denied',['read']],
+]) {
+  mode = name; fragment = initial; calls = [];
+  const result = await runSpace(readPacket, async () => {});
+  assert.equal(result.status,expectedStatus,name);
+  assert.deepEqual(calls,expectedCalls,name);
+  if (expectedStatus === 'ok') assert.deepEqual(JSON.parse(Object.values(result.values).join('')),{text:'observed-1'});
+  else assert.equal(result.values,undefined,name);
+}
+
+globalThis.taskSpace = async id => ({spaceId:id,tabs:async () => [
+  {label:'p1',url:'https://user:fixture@EXAMPLE.test/mail?session=fixture#inbox'},
+  {label:'p2',url:'chrome://newtab/'},
+  {label:'p3',url:'data:text/plain,fixture'},
+  {label:'p4',url:'not a URL'},
+]});
+const tabs = await runSpace({...packet,op:'tabs',tab:''}, async () => {});
+assert.equal(tabs.status,'ok');
+assert.deepEqual(Object.values(tabs.values).join('').split('\n').map(line => JSON.parse(line)), [
+  {tab:'p1',url:'https://example.test/mail'},
+  {tab:'p2',url:'chrome://newtab/'},
+  {tab:'p3',url:''},
+  {tab:'p4',url:''},
+]);
 `
 	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", fixture)
 	if output, err := cmd.CombinedOutput(); err != nil {
