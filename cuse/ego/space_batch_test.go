@@ -174,7 +174,8 @@ const unknown = {status:'outcome_unknown', completed:0, step_state:'unknown', re
 
 for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch', 'normal',
   'reload-same-url', 'new-document', 'new-target', 'new-space', 'cross-origin', 'third-tab-url',
-  'cdp-mismatch', 'no-ack', 'replaced-document', 'fill', 'single-click']) {
+  'cdp-mismatch', 'no-ack', 'replaced-document', 'fill-textarea', 'fill-text', 'fill-search', 'single-click']) {
+  const fill = mode.startsWith('fill-');
   const location = {href:initial};
   const window = {}; window.top = window;
   let document, loader = 'loader', clicks = 0, tabChecks = 0, target = 'target', owner = 'agent';
@@ -202,13 +203,41 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
       if (mode === 'replaced-document') document = {};
     }
   }
-  class HTMLTextAreaElement extends HTMLButtonElement {
-    id = 'query'; type = 'textarea'; value = '';
-    dispatchEvent() {}
+  const events = [];
+  let tracked = 'initial', state = tracked, updates = 0;
+  class Field extends HTMLButtonElement {
+    id = 'query';
+    dispatchEvent(event) {
+      events.push([event.type, event.bubbles, event.composed]);
+      if (event.type === 'input' && this.value !== tracked) {
+        state = tracked = this.value;
+        updates++;
+      }
+    }
   }
-  class HTMLInputElement extends HTMLTextAreaElement {}
-  const button = new HTMLButtonElement(), field = new HTMLTextAreaElement();
-  const pinned = document = {title:'Fixture', body:{innerText:'fixture'}, querySelectorAll:() => [button,field]};
+  class HTMLTextAreaElement extends Field {
+    type = 'textarea';
+    #value = 'initial';
+    get value() { return this.#value; }
+    set value(value) { this.#value = value; }
+  }
+  class HTMLInputElement extends Field {
+    type = mode.slice('fill-'.length);
+    #value = 'initial';
+    get value() { return this.#value; }
+    set value(value) { this.#value = value; }
+  }
+  const button = new HTMLButtonElement();
+  const field = !fill || mode === 'fill-textarea' ? new HTMLTextAreaElement() : new HTMLInputElement();
+  // Model a controlled field's instance accessor and its input-time value check.
+  const value = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value');
+  Object.defineProperty(field, 'value', {
+    get() { return value.get.call(this); },
+    set(next) { tracked = next; value.set.call(this, next); }
+  });
+  const pinned = document = {title:'Fixture',
+    body:{get innerText() { return 'state='+state+' updates='+updates; }},
+    querySelectorAll:() => [button,field]};
   const page = {async cdp(method, args) {
     if (method === 'Page.getFrameTree') {
       const u = new URL(frameURL), urlFragment = u.hash;
@@ -236,7 +265,7 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
     assert.equal(clicks, 1);
     continue;
   }
-  const actions = mode === 'last' ? [click] : mode === 'fill' ? [input,read] : [click,read];
+  const actions = mode === 'last' ? [click] : fill ? [input,read] : [click,read];
   const result = await runSpace({...packet,op:'batch',actions}, async () => {});
   assert.equal(result.status, 'ok', mode+' transport');
   const receipt = JSON.parse(Object.values(result.values).join(''));
@@ -244,13 +273,18 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
     assert.deepEqual(receipt, {status:'denied',completed:0,step_state:'not_started',reads:[]}, mode);
     assert.deepEqual(dispatched, [], mode);
     assert.equal(clicks, 0, mode);
-  } else if (mode === 'normal' || mode === 'fill') {
+  } else if (mode === 'normal' || fill) {
     assert.equal(receipt.status, 'ok', mode);
     assert.equal(receipt.completed, 2, mode);
     assert.equal(receipt.reads[0].step, 2, mode);
     assert.equal(receipt.stop_reason, undefined, mode);
-    assert.deepEqual(dispatched, [mode === 'fill' ? 'fill' : 'click','read'], mode);
-    assert.equal(clicks, mode === 'fill' ? 0 : 1, mode);
+    assert.deepEqual(dispatched, [fill ? 'fill' : 'click','read'], mode);
+    assert.equal(clicks, fill ? 0 : 1, mode);
+    if (fill) {
+      assert.equal(field.value, input.text, mode+' DOM value');
+      assert.deepEqual(events, [['input', true, true]], mode+' events');
+      assert.equal(receipt.reads[0].data.text, 'state=fixture updates=1', mode+' application state');
+    }
   } else {
     const expected = ['hash','pushState','stale-tab'].includes(mode) ? changed : mode === 'last' ?
       {status:'ok',completed:1,stop_reason:'route_changed',reads:[]} : unknown;

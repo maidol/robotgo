@@ -116,7 +116,9 @@ function operate({op, id, text, direction, url, observeClick}) {
   } else {
     if (op !== 'fill' || !(el instanceof HTMLTextAreaElement ||
       (el instanceof HTMLInputElement && ['text','search'].includes(el.type))) || el.readOnly) return 'denied';
-    el.value = text;
+    // Bypass instance accessors so controlled fields can detect the input.
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, text);
     el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
     if (el.value !== text) return 'outcome_unknown';
   }
