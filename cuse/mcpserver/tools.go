@@ -282,7 +282,7 @@ func decodePoint(data json.RawMessage, name string) (*cuse.Point, error) {
 // maxBatchActions caps one batch call.
 const maxBatchActions = 20
 
-// maxBatchWait caps the summed wait duration of one batch call.
+// maxBatchWait caps the combined wait and hold_key duration of one batch call.
 const maxBatchWait = 30 * time.Second
 
 func batchSchema() map[string]any {
@@ -441,11 +441,11 @@ func handleBatch(callCtx, rootCtx context.Context, executor Executor, raw json.R
 		if (name == "screenshot" || name == "zoom") && i != len(items)-1 {
 			return toolError(fmt.Errorf("batch item %d: %s can only be the last action in a batch", i+1, name)), nil
 		}
-		if name == "wait" {
-			totalWait += action.Duration
-			if totalWait > maxBatchWait {
+		if name == "wait" || name == "hold_key" {
+			if action.Duration > maxBatchWait-totalWait {
 				return toolError(fmt.Errorf("batch exceeds maximum total wait time of %s", maxBatchWait)), nil
 			}
+			totalWait += action.Duration
 		}
 		names[i] = name
 		actions[i] = action

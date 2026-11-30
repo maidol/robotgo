@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -381,6 +382,42 @@ func TestBatchWaitExactly30SecondsPassesTheCap(t *testing.T) {
 	text := result.Content[0].(*mcp.TextContent).Text
 	if !result.IsError || !strings.HasPrefix(text, "batch item 2: ") || driver.inputCalls != 0 {
 		t.Fatalf("want rejection at item 2 (30s wait is within the cap), got IsError=%v text=%q inputs=%d", result.IsError, text, driver.inputCalls)
+	}
+}
+
+type batchTestExecutor func(context.Context, []cuse.Action) []cuse.Result
+
+func (f batchTestExecutor) Execute(ctx context.Context, actions []cuse.Action) []cuse.Result {
+	return f(ctx, actions)
+}
+
+func TestBatchWaitBudgetIncludesHoldKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, actions string
+		wantError     bool
+	}{
+		{"over budget", `[{"action":"wait","duration":20},{"action":"hold_key","text":"a","duration":11}]`, true},
+		{"exactly 30 seconds", `[{"action":"wait","duration":20},{"action":"hold_key","text":"a","duration":10}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			executor := batchTestExecutor(func(_ context.Context, actions []cuse.Action) []cuse.Result {
+				calls++
+				return make([]cuse.Result, len(actions))
+			})
+			ctx := context.Background()
+			result, err := handleBatch(ctx, ctx, executor, []byte(`{"actions_json":`+strconv.Quote(tc.actions)+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantError {
+				if !result.IsError || calls != 0 || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "maximum total wait time") {
+					t.Fatalf("want budget rejection before execution, got IsError=%v calls=%d content=%v", result.IsError, calls, result.Content)
+				}
+			} else if result.IsError || calls != 1 || len(result.Content) != 2 {
+				t.Fatalf("want both actions accepted, got IsError=%v calls=%d content=%v", result.IsError, calls, result.Content)
+			}
+		})
 	}
 }
 
