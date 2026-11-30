@@ -476,7 +476,7 @@ const nonce = '0123456789abcdef0123456789abcdef';
 const target = {label:'p1', url:'chrome://newtab/', targetId:'target-1'};
 const url = 'https://example.test/';
 let listed = [], replacement = null, calls = 0;
-const page = {goto:async dest => { calls++; listed = [{...target, url:dest, targetId:replacement ?? target.targetId, page}]; }};
+const page = {spaceId:3,label:'p1',targetId:target.targetId,goto:async dest => { calls++; listed = [{...target, url:dest, targetId:replacement ?? target.targetId, page}]; }};
 const stub = () => ({...target, page});
 globalThis.listTaskSpaces = async () => [{id:3, ownership:'agent', title:'RobotGo dedicated ' + nonce}];
 globalThis.taskSpace = async id => ({spaceId:id, tabs:async () => listed});

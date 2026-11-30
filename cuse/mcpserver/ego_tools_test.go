@@ -45,6 +45,24 @@ func TestEgoToolsDisabledKeepsDesktopContract(t *testing.T) {
 	}
 }
 
+func TestDedicatedNewTabTool(t *testing.T) {
+	server := NewServer(t.Context(), newTestExecutor(t, &testDriver{}, &testGate{}))
+	RegisterEgoSpace(t.Context(), server, &ego.DedicatedSpace{})
+	client := connectEgoServer(t, server)
+	r, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "ego_new_tab", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := r.StructuredContent.(map[string]any)
+	if !r.IsError || body["reason"] != "busy_or_unavailable" {
+		t.Fatalf("valid new_tab did not reach controller: %+v", r)
+	}
+	r, err = client.CallTool(t.Context(), &mcp.CallToolParams{Name: "ego_new_tab", Arguments: map[string]any{"tab": "p7"}})
+	if err == nil && (!r.IsError || r.StructuredContent != nil) {
+		t.Fatalf("unexpected label was not rejected by schema: %+v", r)
+	}
+}
+
 func TestDedicatedEgoBatch(t *testing.T) {
 	server := NewServer(t.Context(), newTestExecutor(t, &testDriver{}, &testGate{}))
 	// Zero-value DedicatedSpace cannot dispatch. Its distinct error verifies

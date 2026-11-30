@@ -113,7 +113,7 @@ func TestEgoWindowsStartupPreflight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"ego_tabs": true, "ego_open": true, "ego_navigate": true, "ego_read": true, "ego_click": true, "ego_fill": true, "ego_scroll": true, "ego_screenshot": true, "batch": true}
+	want := map[string]bool{"ego_tabs": true, "ego_new_tab": true, "ego_open": true, "ego_navigate": true, "ego_read": true, "ego_click": true, "ego_fill": true, "ego_scroll": true, "ego_screenshot": true, "batch": true}
 	for _, tool := range tools.Tools {
 		delete(want, tool.Name)
 	}

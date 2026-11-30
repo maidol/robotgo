@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -321,7 +322,7 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	var actions []spaceAction
 	var write bool
 	if r.Op == "batch" {
-		if r.Tab != "p1" || r.URL != "" || r.ID != "" || r.Text != "" || r.Direction != "" {
+		if !spaceTabLabel.MatchString(r.Tab) || r.URL != "" || r.ID != "" || r.Text != "" || r.Direction != "" {
 			return deny("arguments")
 		}
 		actions, write = parseSpaceActions(r.ActionsJSON)
@@ -426,6 +427,9 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		}
 	}
 	out, err := s.run(ctx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity, Actions: actions})
+	if r.Op == "new_tab" && err == nil && out.Status == "ok" && (len(out.Values) != 1 || !spaceTabLabel.MatchString(out.Values["tab"])) {
+		err = errBridgeRecord // Creation may already have happened; keep pending.
+	}
 	if r.Op == "batch" && err == nil && out.Status == "ok" {
 		out.Status, err = spaceBatchStatus(out.Values, actions)
 	}
@@ -482,11 +486,13 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	return SpaceResult{Status: "outcome_unknown", SpaceMode: mode}
 }
 
+var spaceTabLabel = regexp.MustCompile(`^p[1-9][0-9]{0,14}$`)
+
 func validSpaceRequest(r SpaceRequest) (write, ok bool) {
-	if r.Op == "tabs" {
-		return false, r.Tab == "" && r.URL == "" && r.ID == "" && r.Text == "" && r.Direction == ""
+	if r.Op == "tabs" || r.Op == "new_tab" {
+		return r.Op == "new_tab", r.Tab == "" && r.URL == "" && r.ID == "" && r.Text == "" && r.Direction == ""
 	}
-	if r.Tab != "p1" {
+	if !spaceTabLabel.MatchString(r.Tab) || (r.Op == "open" && r.Tab != "p1") {
 		return false, false
 	}
 	switch r.Op {

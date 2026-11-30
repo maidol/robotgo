@@ -45,7 +45,7 @@ import {runSpace} from './space.mjs';
 import {once} from 'node:events';
 const url='https://example.test/',nonce='a'.repeat(32),claimed=process.argv[1]==='true';
 let writes=0,paused=false;
-const page={cdp:async(method,args)=>{
+const page={spaceId:3,label:'p1',targetId:'t',cdp:async(method,args)=>{
  if(method==='Page.getFrameTree')return {frameTree:{frame:{id:'f',loaderId:'l',url}}};
  if(method==='DOM.getDocument')return {root:{nodeType:9,backendNodeId:1}};
  if(method==='DOM.resolveNode')return {object:{objectId:'d'}};

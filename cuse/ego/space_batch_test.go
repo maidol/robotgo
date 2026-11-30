@@ -239,7 +239,7 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
   const pinned = document = {title:'Fixture',
     body:{get innerText() { return 'state='+state+' updates='+updates; }},
     querySelectorAll:() => [button,field]};
-  const page = {async cdp(method, args) {
+  const page = {spaceId:3,label:'p1',targetId:'target',async cdp(method, args) {
     if (method === 'Page.getFrameTree') {
       const u = new URL(frameURL), urlFragment = u.hash;
       u.hash = '';
@@ -314,7 +314,7 @@ const nonce = '0123456789abcdef0123456789abcdef';
 const url = 'https://example.test/';
 const read = {action:'read'}, click = {action:'click',element:'apply'};
 let mode, loader, calls, fragment, tabURL = url;
-const page = {cdp: async (method, args) => {
+const page = {spaceId:3,label:'p1',targetId:'target',cdp: async (method, args) => {
   if (method === 'Page.getFrameTree') return {frameTree:{frame:{id:'one',loaderId:String(loader),url,urlFragment:fragment}}};
   if (method === 'DOM.getDocument') return {root:{nodeType:9,backendNodeId:1}};
   if (method === 'DOM.resolveNode') return {object:{objectId:'doc'}};

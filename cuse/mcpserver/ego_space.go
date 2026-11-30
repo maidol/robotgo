@@ -28,14 +28,15 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 		fields          []string
 	}{
 		{"tabs", "List tabs in the active Ego Space, or create an isolated temporary Space if the saved Space is confirmed missing.", nil},
+		{"new_tab", "Create a blank managed tab in the current Ego Space. Returns its actual tab label; use ego_navigate separately. Do not replay an unconfirmed creation.", nil},
 		{"open", "Open an HTTP(S) page in the dedicated Space's default new tab (tab=p1). Use ego_navigate if p1 already contains a web page.", []string{"tab", "url"}},
-		{"navigate", "Navigate the existing p1 tab in the dedicated Ego Space to an HTTP(S) page.", []string{"tab", "url"}},
+		{"navigate", "Navigate the specified managed tab in the dedicated Ego Space to an HTTP(S) page.", []string{"tab", "url"}},
 		{"read", "Read bounded visible text and discover control IDs in one Ego tab.", []string{"tab"}},
 		{"screenshot", "Return a viewport screenshot of one Ego tab.", []string{"tab"}},
 		{"scroll", "Scroll one Ego tab up or down.", []string{"tab", "direction"}},
 		{"click", "Click a visible non-submit button by its live DOM ID. Obtain confirmation before any action that sends or submits data.", []string{"tab", "element"}},
 		{"fill", "Fill a visible text field by its live DOM ID without submitting it.", []string{"tab", "element", "text"}},
-		{"batch", "Run 1–12 fill, click or read actions in order on the same p1 document. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data.", []string{"tab", "actions_json"}},
+		{"batch", "Run 1–12 fill, click or read actions in order on one document in the specified managed tab. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data.", []string{"tab", "actions_json"}},
 	} {
 		props := make(map[string]any, len(spec.fields))
 		for _, field := range spec.fields {
@@ -77,7 +78,9 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 				body["reason"] = r.Reason
 			}
 			if r.Values != nil {
-				if spec.op == "batch" {
+				if spec.op == "new_tab" {
+					body["tab"] = r.Values["tab"]
+				} else if spec.op == "batch" {
 					body["batch"] = json.RawMessage(data.String())
 				} else {
 					body["data"] = data.String()

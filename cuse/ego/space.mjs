@@ -15,6 +15,17 @@ function webURL(value) {
   } catch { return false; }
 }
 
+const tabLabel = label => typeof label === 'string' && /^p[1-9][0-9]{0,14}$/.test(label);
+
+function managedTab(tabs, label, spaceId) {
+  if (!tabLabel(label)) return null;
+  const hits = tabs.filter(t => t.label === label);
+  if (hits.length !== 1) return null;
+  const t = hits[0];
+  return typeof t.targetId === 'string' && t.targetId && t.page?.spaceId === spaceId &&
+    t.page.label === label && t.page.targetId === t.targetId ? t : null;
+}
+
 function tabDisplayURL(value) {
   if (value === 'chrome://newtab/') return value;
   if (typeof value !== 'string') return '';
@@ -267,13 +278,23 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
       } catch { return fail('tabs_unavailable'); }
     }
     const tabs = await task.tabs();
-    if (p.tab !== 'p1') return denied;
-    const hits = tabs.filter(t => t.label === p.tab);
-    if (hits.length !== 1 || !hits[0].page || !hits[0].targetId) return denied;
-    const tab = hits[0], page = tab.page;
+    if (p.op === 'new_tab') {
+      if (typeof task.newPage !== 'function') return denied;
+      const labels = new Set(tabs.map(t => t.label)), targets = new Set(tabs.map(t => t.targetId));
+      await noStop(p.stopPath);
+      actionStarted = true;
+      const {label, targetId, spaceId} = await task.newPage();
+      if (spaceId !== p.spaceId || !tabLabel(label) || !targetId || labels.has(label) || targets.has(targetId)) return unknown;
+      const fresh = managedTab(await (await requireSpace(p.spaceId,title)).tabs(), label, p.spaceId);
+      return fresh?.targetId === targetId ? ok({tab:label}) : unknown;
+    }
+    if (p.op === 'open' && p.tab !== 'p1') return denied;
+    const tab = managedTab(tabs, p.tab, p.spaceId);
+    if (!tab) return denied;
+    const {page, targetId} = tab;
     const currentTab = async () => {
-      const current = (await (await requireSpace(p.spaceId,title)).tabs()).filter(t => t.label === p.tab);
-      return current.length === 1 && current[0].targetId === tab.targetId ? current[0] : null;
+      const current = managedTab(await (await requireSpace(p.spaceId,title)).tabs(), p.tab, p.spaceId);
+      return current?.targetId === targetId ? current : null;
     };
     const isCurrent = async () => (await currentTab())?.url === tab.url;
     if (p.op === 'open' || p.op === 'navigate') {
@@ -284,8 +305,8 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
       await noStop(p.stopPath);
       actionStarted = true;
       await page.goto(p.url, {timeout:10000});
-      const after = (await (await requireSpace(p.spaceId,title)).tabs()).filter(t => t.label === p.tab);
-      return after.length === 1 && after[0].targetId === tab.targetId && webURL(after[0].url) ? ok() : unknown;
+      const after = await currentTab();
+      return after && webURL(after.url) ? ok() : unknown;
     }
     if (!webURL(tab.url)) return denied;
     if (p.op === 'screenshot') {
