@@ -70,20 +70,27 @@ async function pinnedDocument(page, url) {
   const frame = async () => {
     const {frame} = (await page.cdp('Page.getFrameTree')).frameTree ?? {};
     // CDP reports the fragment separately; keep the full URL in the binding.
-    if (!frame?.id || !frame.loaderId || frame.parentId || frame.url + (frame.urlFragment ?? '') !== url) throw new Error('document');
-    return JSON.stringify([frame.id,frame.loaderId]);
+    if (!frame?.id || !frame.loaderId || frame.parentId || typeof frame.url !== 'string') throw new Error('document');
+    return {key:JSON.stringify([frame.id,frame.loaderId]), url:frame.url + (frame.urlFragment ?? '')};
   };
-  const id = await frame();
+  const first = await frame();
+  if (first.url !== url) throw new Error('document');
   const {root} = await page.cdp('DOM.getDocument', {depth:0});
   if (root?.nodeType !== 9 || !Number.isSafeInteger(root.backendNodeId) || root.backendNodeId < 1) throw new Error('document');
   const {object} = await page.cdp('DOM.resolveNode', {backendNodeId:root.backendNodeId});
-  if (typeof object?.objectId !== 'string' || !object.objectId || await frame() !== id) throw new Error('document');
-  return {objectId:object.objectId, same:async () => await frame() === id};
+  const frameURL = async () => {
+    const observed = await frame();
+    if (observed.key !== first.key) throw new Error('document');
+    return observed.url;
+  };
+  const same = async () => await frameURL() === url;
+  if (typeof object?.objectId !== 'string' || !object.objectId || !await same()) throw new Error('document');
+  return {objectId:object.objectId, frameURL, same};
 }
 
 // This fixed function never evaluates caller code or constructs a selector from
 // caller input. IDs are discovered on the live page, not configured in advance.
-function operate({op, id, text, direction, url}) {
+function operate({op, id, text, direction, url, observeClick}) {
   if (this !== document || window !== window.top || location.href !== url) return null;
   if (op === 'read') {
     const elements = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id]')];
@@ -102,6 +109,10 @@ function operate({op, id, text, direction, url}) {
   if (op === 'click') {
     if (!(el instanceof HTMLButtonElement) || el.type !== 'button') return 'denied';
     el.click();
+    if (observeClick) {
+      if (this !== document || window !== window.top) return 'outcome_unknown';
+      return {status:'ok', url:location.href};
+    }
   } else {
     if (op !== 'fill' || !(el instanceof HTMLTextAreaElement ||
       (el instanceof HTMLInputElement && ['text','search'].includes(el.type))) || el.readOnly) return 'denied';
@@ -127,10 +138,10 @@ function chunks(data) {
   return values;
 }
 
-function callDocument(page, doc, {op, id, text, direction, url}) {
+function callDocument(page, doc, {op, id, text, direction, url, observeClick}) {
   return page.cdp('Runtime.callFunctionOn', {objectId:doc.objectId,
     functionDeclaration:operate.toString(), returnByValue:true,
-    arguments:[{value:{op,id,text,direction,url}}]});
+    arguments:[{value:{op,id,text,direction,url,observeClick}}]});
 }
 
 function validBatch(actions) {
@@ -144,10 +155,10 @@ function validBatch(actions) {
   });
 }
 
-async function runBatch(p, noStop, page, doc, url, isCurrent) {
+async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent) {
   const reads = [];
   let completed = 0;
-  const receipt = (status, step_state) => ok(chunks(JSON.stringify({status, completed, step_state, reads})));
+  const receipt = (status, step_state, stop_reason) => ok(chunks(JSON.stringify({status, completed, step_state, stop_reason, reads})));
   for (const {action:op, element:id, text} of p.actions) {
     let sent = false;
     const failure = () => sent && writes.has(op) ? receipt('outcome_unknown', 'unknown') :
@@ -156,10 +167,27 @@ async function runBatch(p, noStop, page, doc, url, isCurrent) {
       if (!await isCurrent() || !await doc.same()) return failure();
       await noStop(p.stopPath);
       sent = true;
-      const reply = await callDocument(page, doc, {op,id,text,url});
+      const reply = await callDocument(page, doc, {op,id,text,url,observeClick:op === 'click'});
       const value = reply?.result?.value;
       if (reply?.exceptionDetails) return failure();
       if (value === 'denied') return receipt('denied', 'denied');
+      if (op === 'click') {
+        if (value?.status !== 'ok' || typeof value.url !== 'string') return failure();
+        const tab = await currentTab();
+        if (!tab || await doc.frameURL() !== value.url) return failure();
+        if (value.url !== url) {
+          // The Ego registry may still report the old URL. Never reuse the
+          // remaining actions after the bound document reports a new route.
+          if (!webURL(value.url) || new URL(value.url).origin !== new URL(url).origin ||
+              (tab.url !== url && tab.url !== value.url)) return failure();
+          completed++;
+          return completed === p.actions.length ? receipt('ok', undefined, 'route_changed') :
+            receipt('denied', 'not_started', 'route_changed');
+        }
+        if (tab.url !== url) return failure();
+        completed++;
+        continue;
+      }
       if (!await isCurrent() || !await doc.same()) return failure();
       if (op === 'read') {
         if (value === null || typeof value !== 'object' || Array.isArray(value)) return failure();
@@ -231,10 +259,11 @@ export async function runSpace(p, noStop) {
     const hits = tabs.filter(t => t.label === p.tab);
     if (hits.length !== 1 || !hits[0].page || !hits[0].targetId) return denied;
     const tab = hits[0], page = tab.page;
-    const isCurrent = async () => {
+    const currentTab = async () => {
       const current = (await (await requireSpace(p.spaceId,title)).tabs()).filter(t => t.label === p.tab);
-      return current.length === 1 && current[0].targetId === tab.targetId && current[0].url === tab.url;
+      return current.length === 1 && current[0].targetId === tab.targetId ? current[0] : null;
     };
+    const isCurrent = async () => (await currentTab())?.url === tab.url;
     if (p.op === 'open' || p.op === 'navigate') {
       // Ego starts this Space with p1. Open may use that default tab, but
       // must never replace its web page or try to allocate a new label.
@@ -256,7 +285,7 @@ export async function runSpace(p, noStop) {
     if (!['read','click','fill','scroll','batch'].includes(p.op)) return denied;
     if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
     const doc = await pinnedDocument(page, tab.url);
-    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, isCurrent);
+    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent);
     if (!await doc.same() || !await isCurrent()) return denied;
     await noStop(p.stopPath);
     actionStarted = writes.has(p.op);

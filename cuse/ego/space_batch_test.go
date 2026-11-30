@@ -12,6 +12,7 @@ package ego
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +63,209 @@ func TestSpaceBatchWriteLease(t *testing.T) {
 	}
 }
 
+const routeStoppedReceipt = `{"status":"denied","completed":1,"step_state":"not_started","stop_reason":"route_changed","reads":[]}`
+
+func TestSpaceBatchRouteReceipt(t *testing.T) {
+	click := spaceAction{Action: "click", Element: "apply"}
+	read := spaceAction{Action: "read"}
+	fill := spaceAction{Action: "fill", Element: "query"}
+	for _, tc := range []struct {
+		name    string
+		actions []spaceAction
+		receipt string
+		want    string
+	}{
+		{"remaining steps", []spaceAction{click, read}, routeStoppedReceipt, "denied"},
+		{"final click", []spaceAction{read, click}, `{"status":"ok","completed":2,"stop_reason":"route_changed","reads":[{"step":1,"data":{}}]}`, "ok"},
+		{"unknown write", []spaceAction{click, click}, `{"status":"outcome_unknown","completed":1,"step_state":"unknown","stop_reason":"route_changed","reads":[]}`, ""},
+		{"last completed action not click", []spaceAction{fill, read}, routeStoppedReceipt, ""},
+		{"no completed action", []spaceAction{click, read}, `{"status":"denied","completed":0,"step_state":"not_started","stop_reason":"route_changed","reads":[]}`, ""},
+		{"next step denied", []spaceAction{click, read}, `{"status":"denied","completed":1,"step_state":"denied","stop_reason":"route_changed","reads":[]}`, ""},
+		{"null marker", []spaceAction{click}, `{"status":"ok","completed":1,"stop_reason":null,"reads":[]}`, ""},
+		{"unrecognized marker", []spaceAction{click}, `{"status":"ok","completed":1,"stop_reason":"other","reads":[]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := spaceBatchStatus(map[string]string{"part_00": tc.receipt}, tc.actions)
+			if tc.want == "" {
+				if got != "" || !errors.Is(err, errBridgeRecord) {
+					t.Fatalf("want invalid receipt error, got status=%q err=%v", got, err)
+				}
+			} else if err != nil || got != tc.want {
+				t.Fatalf("want valid route receipt with status=%q, got status=%q err=%v", tc.want, got, err)
+			}
+		})
+	}
+}
+
+func TestSpaceBatchRouteWriteLease(t *testing.T) {
+	for _, tc := range []struct {
+		name, receipt string
+		auditErr      error
+		wantLocked    bool
+	}{
+		{"confirmed route change", routeStoppedReceipt, nil, false},
+		{"post-write audit fails", routeStoppedReceipt, errors.New("fixture audit failure"), true},
+		{"invalid route receipt", `{"status":"denied","completed":1,"step_state":"not_started","stop_reason":null,"reads":[]}`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pending := filepath.Join(dir, pendingFile)
+			guard := &controllerGuard{auditErr: map[string]error{"after_write": tc.auditErr}}
+			var calls int
+			s := newDedicatedSpace(dir, "boot", guard, func(_ context.Context, p spacePacket) (SpaceResult, error) {
+				calls++
+				if _, err := os.Stat(pending); err != nil {
+					t.Fatalf("call %d dispatched without pending marker: %v", calls, err)
+				}
+				receipt := tc.receipt
+				switch calls {
+				case 1:
+					if len(p.Actions) != 2 || p.Actions[0].Action != "click" || p.Actions[0].Element != "apply" || p.Actions[1].Action != "read" {
+						t.Fatalf("unexpected route batch: %+v", p.Actions)
+					}
+				case 2:
+					if len(p.Actions) != 1 || p.Actions[0].Action != "click" || p.Actions[0].Element != "probe" {
+						t.Fatalf("unexpected follow-up batch: %+v", p.Actions)
+					}
+					receipt = `{"status":"ok","completed":1,"reads":[]}`
+				default:
+					t.Fatalf("unexpected dispatch %d", calls)
+				}
+				return SpaceResult{Status: "ok", Values: map[string]string{"part_00": receipt}}, nil
+			})
+			s.identity.ID = 3
+
+			first := s.Call(t.Context(), SpaceRequest{Op: "batch", Tab: "p1", ActionsJSON: `[{"action":"click","element":"apply"},{"action":"read"}]`})
+			_, pendingErr := os.Stat(pending)
+			probe := SpaceRequest{Op: "batch", Tab: "p1", ActionsJSON: `[{"action":"click","element":"probe"}]`}
+			if tc.wantLocked {
+				if first.Status != "outcome_unknown" || pendingErr != nil || calls != 1 {
+					t.Fatalf("want unknown outcome with retained pending marker, got %+v, pending=%v, calls=%d", first, pendingErr, calls)
+				}
+				if next := s.Call(t.Context(), probe); next.Status != "denied" || next.Reason != "write_locked" || calls != 1 {
+					t.Fatalf("want locked probe without dispatch, got %+v, calls=%d", next, calls)
+				}
+				return
+			}
+			if first.Status != "denied" || first.Values["part_00"] != routeStoppedReceipt || !os.IsNotExist(pendingErr) || calls != 1 {
+				t.Fatalf("want stopped route receipt with pending marker removed, got %+v, pending=%v, calls=%d", first, pendingErr, calls)
+			}
+			if next := s.Call(t.Context(), probe); next.Status != "ok" || calls != 2 {
+				t.Fatalf("want successful probe dispatch, got %+v, calls=%d", next, calls)
+			}
+		})
+	}
+}
+
+func TestSpaceBatchRouteBridge(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is required for the bridge fixture")
+	}
+	const fixture = `
+import assert from 'node:assert/strict';
+import {runSpace} from './space.mjs';
+const nonce = '0123456789abcdef0123456789abcdef';
+const initial = 'https://example.test/';
+const click = {action:'click', element:'apply'}, read = {action:'read'};
+const input = {action:'fill', element:'query', text:'fixture'};
+const changed = {status:'denied', completed:1, step_state:'not_started', stop_reason:'route_changed', reads:[]};
+const unknown = {status:'outcome_unknown', completed:0, step_state:'unknown', reads:[]};
+
+for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch', 'normal',
+  'reload-same-url', 'new-document', 'new-target', 'new-space', 'cross-origin', 'third-tab-url',
+  'cdp-mismatch', 'no-ack', 'replaced-document', 'fill', 'single-click']) {
+  const location = {href:initial};
+  const window = {}; window.top = window;
+  let document, loader = 'loader', clicks = 0, tabChecks = 0, target = 'target', owner = 'agent';
+  let tabURL = initial, frameURL = initial;
+  const dispatched = [];
+  const change = url => { location.href = frameURL = tabURL = url; };
+  class HTMLButtonElement {
+    id = 'apply'; type = 'button'; isConnected = true;
+    get ownerDocument() { return pinned; }
+    getClientRects() { return [1]; }
+    matches() { return false; }
+    getAttribute() { return ''; }
+    click() {
+      clicks++;
+      if (mode === 'normal' || mode === 'single-click') return;
+      change(mode === 'pushState' ? new URL('/done?fixture=1', initial).href : initial+'#done');
+      if (mode === 'stale-tab') tabURL = initial;
+      if (mode === 'reload-same-url') { change(initial); loader = 'other'; }
+      if (mode === 'new-document') loader = 'other';
+      if (mode === 'new-target') target = 'other';
+      if (mode === 'new-space') owner = 'other';
+      if (mode === 'cross-origin') change('https://other.test/');
+      if (mode === 'third-tab-url') tabURL = initial+'#third';
+      if (mode === 'cdp-mismatch') frameURL = initial+'#third';
+      if (mode === 'replaced-document') document = {};
+    }
+  }
+  class HTMLTextAreaElement extends HTMLButtonElement {
+    id = 'query'; type = 'textarea'; value = '';
+    dispatchEvent() {}
+  }
+  class HTMLInputElement extends HTMLTextAreaElement {}
+  const button = new HTMLButtonElement(), field = new HTMLTextAreaElement();
+  const pinned = document = {title:'Fixture', body:{innerText:'fixture'}, querySelectorAll:() => [button,field]};
+  const page = {async cdp(method, args) {
+    if (method === 'Page.getFrameTree') {
+      const u = new URL(frameURL), urlFragment = u.hash;
+      u.hash = '';
+      return {frameTree:{frame:{id:'frame',loaderId:loader,url:u.href,urlFragment}}};
+    }
+    if (method === 'DOM.getDocument') return {root:{nodeType:9,backendNodeId:1}};
+    if (method === 'DOM.resolveNode') return {object:{objectId:'pinned'}};
+    assert.equal(method, 'Runtime.callFunctionOn');
+    assert.equal(args.objectId, 'pinned');
+    const arg = args.arguments[0].value;
+    dispatched.push(arg.op);
+    const value = eval('('+args.functionDeclaration+')').call(pinned, arg);
+    if (mode === 'no-ack') throw new Error('receipt lost after dispatch');
+    return {result:{value}};
+  }};
+  globalThis.listTaskSpaces = async () => [{id:3,ownership:owner,title:'RobotGo dedicated '+nonce}];
+  globalThis.taskSpace = async id => ({spaceId:id,tabs:async () => {
+    if (++tabChecks === 2 && mode === 'before-dispatch') change(initial+'#early');
+    return [{label:'p1',targetId:target,url:tabURL,page}];
+  }});
+  const packet = {nonce,spaceId:3,tab:'p1',stopPath:'fixture'};
+  if (mode === 'single-click') {
+    assert.deepEqual(await runSpace({...packet,op:'click',element:'apply'}, async () => {}), {status:'ok'});
+    assert.equal(clicks, 1);
+    continue;
+  }
+  const actions = mode === 'last' ? [click] : mode === 'fill' ? [input,read] : [click,read];
+  const result = await runSpace({...packet,op:'batch',actions}, async () => {});
+  assert.equal(result.status, 'ok', mode+' transport');
+  const receipt = JSON.parse(Object.values(result.values).join(''));
+  if (mode === 'before-dispatch') {
+    assert.deepEqual(receipt, {status:'denied',completed:0,step_state:'not_started',reads:[]}, mode);
+    assert.deepEqual(dispatched, [], mode);
+    assert.equal(clicks, 0, mode);
+  } else if (mode === 'normal' || mode === 'fill') {
+    assert.equal(receipt.status, 'ok', mode);
+    assert.equal(receipt.completed, 2, mode);
+    assert.equal(receipt.reads[0].step, 2, mode);
+    assert.equal(receipt.stop_reason, undefined, mode);
+    assert.deepEqual(dispatched, [mode === 'fill' ? 'fill' : 'click','read'], mode);
+    assert.equal(clicks, mode === 'fill' ? 0 : 1, mode);
+  } else {
+    const expected = ['hash','pushState','stale-tab'].includes(mode) ? changed : mode === 'last' ?
+      {status:'ok',completed:1,stop_reason:'route_changed',reads:[]} : unknown;
+    assert.deepEqual(receipt, expected, mode);
+    assert.deepEqual(dispatched, ['click'], mode);
+    assert.equal(clicks, 1, mode);
+  }
+}
+`
+	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", fixture)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("batch route bridge fixture: %v: %s", err, output)
+	}
+}
+
 func TestSpaceBatchBridge(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -80,7 +284,7 @@ const page = {cdp: async (method, args) => {
   if (method === 'DOM.resolveNode') return {object:{objectId:'doc'}};
   assert.equal(method, 'Runtime.callFunctionOn');
   assert.equal(args.objectId, 'doc');
-  const {op} = args.arguments[0].value;
+  const {op,observeClick} = args.arguments[0].value;
   calls.push(op);
   if (op === 'read') {
     if (mode === 'changed-fragment') fragment = '#other';
@@ -88,7 +292,7 @@ const page = {cdp: async (method, args) => {
   }
   if (mode === 'changed') loader++;
   if (mode === 'error') throw Error('post-send');
-  return {result:{value:mode === 'denied' ? 'denied' : 'ok'}};
+  return {result:{value:mode === 'denied' ? 'denied' : observeClick ? {status:'ok',url} : 'ok'}};
 }};
 globalThis.listTaskSpaces = async () => [{id:3,ownership:'agent',title:'RobotGo dedicated '+nonce}];
 globalThis.taskSpace = async id => ({spaceId:id,tabs:async () => [{label:'p1',targetId:'target',url:tabURL,page}]});

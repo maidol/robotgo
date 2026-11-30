@@ -109,10 +109,11 @@ func spaceBatchStatus(values map[string]string, actions []spaceAction) (string, 
 		data.WriteString(part)
 	}
 	var r struct {
-		Status    string `json:"status"`
-		Completed *int   `json:"completed"`
-		StepState string `json:"step_state"`
-		Reads     []struct {
+		Status     string          `json:"status"`
+		Completed  *int            `json:"completed"`
+		StepState  string          `json:"step_state"`
+		StopReason json.RawMessage `json:"stop_reason"`
+		Reads      []struct {
 			Step int             `json:"step"`
 			Data json.RawMessage `json:"data"`
 		} `json:"reads"`
@@ -132,6 +133,14 @@ func spaceBatchStatus(values map[string]string, actions []spaceAction) (string, 
 	case r.Status == "outcome_unknown" && n < len(actions) && r.StepState == "unknown" && actions[n].Action != "read":
 	default:
 		return "", errBridgeRecord
+	}
+	if len(r.StopReason) != 0 {
+		var reason string
+		if json.Unmarshal(r.StopReason, &reason) != nil || reason != "route_changed" ||
+			n == 0 || actions[n-1].Action != "click" ||
+			!(r.Status == "ok" || (r.Status == "denied" && r.StepState == "not_started")) {
+			return "", errBridgeRecord
+		}
 	}
 	next := 0
 	for i, a := range actions[:n] {
