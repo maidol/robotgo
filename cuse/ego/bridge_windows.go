@@ -85,16 +85,16 @@ func runFixedBridgeWrite(ctx context.Context, exe, parent, stopPath string, page
 }
 
 func runFixedBridge(ctx context.Context, exe, parent string, stage func(string) error) (record bridgeRecord, err error) {
-	return runFixedBridgeWithOutput(ctx, exe, parent, stage, nil)
+	return runFixedBridgeWithOutput(ctx, exe, parent, false, stage, nil)
 }
 
-func runFixedBridgeWithOutput(ctx context.Context, exe, parent string, stage func(string) error, output func(string, bridgeRecord) error) (record bridgeRecord, err error) {
+func runFixedBridgeWithOutput(ctx context.Context, exe, parent string, batchWrite bool, stage func(string) error, output func(string, bridgeRecord) error) (record bridgeRecord, err error) {
 	dir, err := newPrivateBridgeDir(parent)
 	if err != nil {
 		return bridgeRecord{}, err
 	}
 	defer func() {
-		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil && err == nil {
+		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil && (err == nil || err == errBatchRevoked) {
 			record, err = bridgeRecord{}, errBridgeRequest
 		}
 	}()
@@ -105,7 +105,12 @@ func runFixedBridgeWithOutput(ctx context.Context, exe, parent string, stage fun
 	if err != nil {
 		return bridgeRecord{}, err
 	}
-	record, err = runBridgeProcess(ctx, exe, args, dir)
+	run := func() (bridgeRecord, error) { return runBridgeProcess(ctx, exe, args, dir) }
+	if batchWrite {
+		record, err = withBatchPermit(ctx, dir, run)
+	} else {
+		record, err = run()
+	}
 	if err != nil {
 		return bridgeRecord{}, err
 	}

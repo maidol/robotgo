@@ -1,6 +1,6 @@
 // Copyright (c) 2016-2026 AtomAI, All rights reserved.
 // Licensed under the Apache License, Version 2.0.
-import { writeFile } from 'node:fs/promises';
+import { rename, writeFile } from 'node:fs/promises';
 
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const ok = values => values === undefined ? {status:'ok'} : {status:'ok', values};
@@ -157,7 +157,12 @@ function validBatch(actions) {
   });
 }
 
-async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent) {
+async function claimBatchWrite() {
+  await rename(new URL('write.ready', import.meta.url), new URL('write.claimed', import.meta.url));
+}
+
+async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimWrite) {
+  let claimed = false;
   const reads = [];
   let completed = 0;
   const receipt = (status, step_state, stop_reason) => ok(chunks(JSON.stringify({status, completed, step_state, stop_reason, reads})));
@@ -168,6 +173,11 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent) {
     try {
       if (!await isCurrent() || !await doc.same()) return failure();
       await noStop(p.stopPath);
+      if (writes.has(op) && !claimed) {
+        try { await claimWrite(); } catch { return unknown; }
+        claimed = true;
+        await noStop(p.stopPath);
+      }
       sent = true;
       const reply = await callDocument(page, doc, {op,id,text,url,observeClick:op === 'click'});
       const value = reply?.result?.value;
@@ -205,7 +215,7 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent) {
   return receipt('ok');
 }
 
-export async function runSpace(p, noStop) {
+export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
   if (p.op === 'batch' && !validBatch(p.actions)) return denied;
   if (!/^[a-f0-9]{32}$/.test(p.nonce) || typeof p.stopPath !== 'string') return denied;
   const title = 'RobotGo dedicated ' + p.nonce;
@@ -287,7 +297,7 @@ export async function runSpace(p, noStop) {
     if (!['read','click','fill','scroll','batch'].includes(p.op)) return denied;
     if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
     const doc = await pinnedDocument(page, tab.url);
-    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent);
+    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent, claimWrite);
     if (!await doc.same() || !await isCurrent()) return denied;
     await noStop(p.stopPath);
     actionStarted = writes.has(p.op);

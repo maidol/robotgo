@@ -412,8 +412,12 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 			return deny("guard")
 		}
 	}
+	marker := "dedicated-space\n"
 	if write {
-		if err := writeSpaceFile(root, pending, []byte("dedicated-space\n")); err != nil {
+		if r.Op == "batch" {
+			marker = rand.Text()
+		}
+		if err := writeSpaceFile(root, pending, []byte(marker)); err != nil {
 			return deny("write_locked")
 		}
 		if !s.allowed(ctx) {
@@ -449,6 +453,13 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	mode := ""
 	if s.temporary {
 		mode = "temporary"
+	}
+	if write && r.Op == "batch" && err == errBatchRevoked && ctx.Err() == context.DeadlineExceeded {
+		// The state lease still excludes other instances. Only retire our own marker.
+		if b, readErr := root.ReadFile(pending); readErr == nil && string(b) == marker &&
+			s.guard.Record("timeout_before_write", audit, "", time.Since(start)) == nil && root.Remove(pending) == nil {
+			return SpaceResult{Status: "denied", Reason: "timeout_before_write", SpaceMode: mode}
+		}
 	}
 	if err == nil && ctx.Err() == nil && (out.Status == "ok" || out.Status == "denied") &&
 		s.guard.Record(after, audit, "", time.Since(start)) == nil && ctx.Err() == nil {

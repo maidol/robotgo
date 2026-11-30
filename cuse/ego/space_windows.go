@@ -66,7 +66,14 @@ func (r WindowsRunner) runSpace(ctx context.Context, p spacePacket) (SpaceResult
 	// A boot identity is local state and never needed by the bridge.
 	p.Boot = ""
 	var image []byte
-	rec, err := runFixedBridgeWithOutput(ctx, r.CLI, r.StateDir, func(dir string) error {
+	batchWrite := false
+	for _, a := range p.Actions {
+		if p.Op == "batch" && a.Action != "read" {
+			batchWrite = true
+			break
+		}
+	}
+	rec, err := runFixedBridgeWithOutput(ctx, r.CLI, r.StateDir, batchWrite, func(dir string) error {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			return err

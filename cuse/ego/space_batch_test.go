@@ -164,7 +164,8 @@ func TestSpaceBatchRouteBridge(t *testing.T) {
 	}
 	const fixture = `
 import assert from 'node:assert/strict';
-import {runSpace} from './space.mjs';
+import {runSpace as runBridge} from './space.mjs';
+const runSpace = (packet, noStop) => runBridge(packet, noStop, async () => {});
 const nonce = '0123456789abcdef0123456789abcdef';
 const initial = 'https://example.test/';
 const click = {action:'click', element:'apply'}, read = {action:'read'};
@@ -307,7 +308,8 @@ func TestSpaceBatchBridge(t *testing.T) {
 	}
 	const fixture = `
 import assert from 'node:assert/strict';
-import { runSpace } from './space.mjs';
+import {runSpace as runBridge} from './space.mjs';
+const runSpace = (packet, noStop) => runBridge(packet, noStop, async () => {});
 const nonce = '0123456789abcdef0123456789abcdef';
 const url = 'https://example.test/';
 const read = {action:'read'}, click = {action:'click',element:'apply'};
