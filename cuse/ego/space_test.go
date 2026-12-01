@@ -464,6 +464,121 @@ assert.deepEqual((await runSpace({op:'recover', nonce, stopPath:'fixture', space
 `)
 }
 
+// After Ego restarts, a saved ID may belong to a Space RobotGo never created.
+// It counts as absent, and that Space is never opened.
+func TestDedicatedSpaceBridgeTreatsOccupiedIDAsAbsent(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:0, ownership:'user', title:'home'}, {id:1, ownership:'user', title:'someone else'}];
+globalThis.taskSpace = async key => { selected.push(key); return {spaceId:key, tabs:async () => []}; };
+for (const op of ['verify', 'tabs'])
+  assert.deepEqual((await runSpace({op, nonce, stopPath:'fixture', spaceId:1}, clear)).values, {space_absent:'true'});
+assert.equal((await runSpace({op:'open', nonce, stopPath:'fixture', spaceId:1, tab:'p1', url:'https://example.test/'}, clear)).status, 'denied');
+assert.deepEqual(selected, []);
+`)
+}
+
+// Ego kept the name but moved it to another ID: not absent, and not adopted.
+func TestDedicatedSpaceBridgeKeepsMismatchWhenNameElsewhere(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:1, ownership:'user', title:'someone else'}, {id:4, ownership:'agent', title}];
+globalThis.taskSpace = async key => { selected.push(key); return {spaceId:key, tabs:async () => []}; };
+assert.deepEqual((await runSpace({op:'verify', nonce, stopPath:'fixture', spaceId:1}, clear)).values, {space_failure:'identity_mismatch'});
+assert.deepEqual(selected, []);
+`)
+}
+
+func TestDedicatedSpaceBridgeKeepsMismatchForDuplicateID(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:1, ownership:'user', title:'someone else'}, {id:1, ownership:'agent', title:'another'}];
+globalThis.taskSpace = async key => { selected.push(key); return {spaceId:key, tabs:async () => []}; };
+assert.deepEqual((await runSpace({op:'verify', nonce, stopPath:'fixture', spaceId:1}, clear)).values, {space_failure:'identity_mismatch'});
+assert.deepEqual(selected, []);
+`)
+}
+
+// The original ID is held by another Space and the original name is gone.
+func TestDedicatedSpaceBridgeCreatesPastOccupiedOriginalID(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:0, ownership:'user', title:'home'}, {id:1, ownership:'user', title:'someone else'}];
+globalThis.taskSpace = async key => {
+  selected.push(key);
+  if (key === title) spaces.push({id:2, ownership:'agent', title});
+  return {spaceId:2, tabs:async () => []};
+};
+assert.deepEqual(await runSpace({op:'create', nonce, stopPath:'fixture', excludedSpaceId:1, excludedNonce:'0123456789abcdef0123456789abcdef'}, clear), {status:'ok', values:{space_id:'2'}});
+assert.deepEqual(selected, [title, 2]);
+`)
+}
+
+// Without the replaced Space's nonce, an occupied ID still blocks creation.
+func TestDedicatedSpaceBridgeNeedsNonceForOccupiedID(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:0, ownership:'user', title:'home'}, {id:1, ownership:'user', title:'someone else'}];
+globalThis.taskSpace = async key => {
+  selected.push(key);
+  if (key === title) spaces.push({id:2, ownership:'agent', title});
+  return {spaceId:2, tabs:async () => []};
+};
+assert.equal((await runSpace({op:'create', nonce, stopPath:'fixture', excludedSpaceId:1}, clear)).status, 'denied');
+assert.deepEqual(selected, []);
+`)
+}
+
+// Rotation checks the retired temporary Space, not the original one.
+func TestDedicatedSpaceBridgeRotatesPastOccupiedRetiredID(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:0, ownership:'user', title:'home'}, {id:1, ownership:'agent', title:original}, {id:2, ownership:'user', title:'someone else'}];
+globalThis.taskSpace = async key => {
+  selected.push(key);
+  if (key === title) spaces.push({id:3, ownership:'agent', title});
+  return {spaceId:3, tabs:async () => []};
+};
+assert.deepEqual(await runSpace({op:'create', nonce, stopPath:'fixture', excludedSpaceId:1, retiredSpaceId:2, retiredNonce:'1123456789abcdef0123456789abcdef'}, clear), {status:'ok', values:{space_id:'3'}});
+assert.deepEqual(selected, [title, 3]);
+`)
+}
+
+// Creation tells the bridge which random name the replaced Space had.
+func TestDedicatedSpaceSendsReplacedNonces(t *testing.T) {
+	const primaryNonce = "0123456789abcdef0123456789abcdef"
+	const oldNonce = "1123456789abcdef0123456789abcdef"
+	for _, mode := range []string{"original", "temporary"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{identityFile: `{"boot":"boot","nonce":"` + primaryNonce + `","spaceId":1}`}
+			want := [2]string{primaryNonce, ""}
+			if mode == "temporary" {
+				files[temporaryIdentityFile] = `{"boot":"boot","nonce":"` + oldNonce + `","spaceId":2}`
+				want[1] = oldNonce
+			}
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got [2]string
+			creates := 0
+			s := newDedicatedSpace(dir, "boot", &controllerGuard{}, func(_ context.Context, p spacePacket) (SpaceResult, error) {
+				switch p.Op {
+				case "verify":
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_absent": "true"}}, nil
+				case "create":
+					creates++
+					got = [2]string{p.ExcludedNonce, p.RetiredNonce}
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_id": "3"}}, nil
+				}
+				return SpaceResult{Status: "ok"}, nil
+			})
+			if r := s.Call(t.Context(), SpaceRequest{Op: "tabs"}); r.Status != "ok" || r.SpaceMode != "temporary" {
+				t.Fatal(r)
+			}
+			if creates != 1 || got != want {
+				t.Fatalf("create packet nonces = %q, want %q (creates %d)", got, want, creates)
+			}
+		})
+	}
+}
+
 func TestDedicatedSpaceRejectsUnsupportedTabBeforeDispatch(t *testing.T) {
 	s := &DedicatedSpace{dir: t.TempDir(), guard: &controllerGuard{}, run: func(context.Context, spacePacket) (SpaceResult, error) {
 		t.Error("unsupported tab reached the runner")

@@ -59,9 +59,20 @@ async function spaceRegistry() {
   return spaces;
 }
 
+const named = (space, title) => ['name','title','label'].some(k => space[k] === title);
+
+// After Ego restarts it renumbers Spaces, so a saved ID may now belong to a
+// Space RobotGo never created. That counts as absence only when exactly one
+// row holds the ID and RobotGo's random name is nowhere in the registry.
+function occupied(spaces, id, title) {
+  const hits = spaces.filter(s => s.id === id);
+  return hits.length === 1 && !named(hits[0], title) && !spaces.some(s => named(s, title));
+}
+
 async function findSpace(id, title) {
-  const hits = (await spaceRegistry()).filter(s => s.id === id);
-  if (hits.length === 0) return null;
+  const spaces = await spaceRegistry();
+  const hits = spaces.filter(s => s.id === id);
+  if (hits.length === 0 || occupied(spaces, id, title)) return null;
   if (hits.length !== 1 || hits[0].ownership !== 'agent' ||
       !['name','title','label'].some(k => hits[0][k] === title)) throw new SpaceFailure('identity_mismatch');
   let task;
@@ -239,7 +250,13 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
       const spaces = await spaceRegistry();
       if (spaces.some(s => ['name','title','label'].some(k => s[k] === title))) return denied;
       const existingIDs = new Set(spaces.map(s => s.id));
-      if (existingIDs.has(p.retiredSpaceId ?? p.excludedSpaceId)) return denied;
+      // The replaced Space must be gone. After Ego restarts, its ID may belong
+      // to another Space; that counts as gone only when the replaced Space's
+      // random name is nowhere in the registry.
+      const goneID = p.retiredSpaceId ?? p.excludedSpaceId;
+      const goneNonce = p.retiredSpaceId != null ? p.retiredNonce : p.excludedNonce;
+      if (existingIDs.has(goneID) && !(/^[a-f0-9]{32}$/.test(goneNonce) &&
+          occupied(spaces, goneID, 'RobotGo dedicated ' + goneNonce))) return denied;
       await noStop(p.stopPath);
       const created = await taskSpace(title);
       // An ID absent before creation may be the retired or original one: Ego

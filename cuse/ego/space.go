@@ -88,6 +88,8 @@ type spacePacket struct {
 	StopPath        string        `json:"stopPath,omitempty"`
 	ExcludedSpaceID uint64        `json:"excludedSpaceId,omitempty"`
 	RetiredSpaceID  uint64        `json:"retiredSpaceId,omitempty"`
+	ExcludedNonce   string        `json:"excludedNonce,omitempty"`
+	RetiredNonce    string        `json:"retiredNonce,omitempty"`
 	Actions         []spaceAction `json:"actions,omitempty"`
 }
 
@@ -138,12 +140,13 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporar
 	switch {
 	case retire, errors.Is(err, os.ErrNotExist) && create:
 		var excluded uint64
+		var excludedNonce string
 		if temporary {
 			primary, err := readSpaceIdentity(root, identityFile)
 			if err != nil || primary.ID == 0 || primary.Boot != s.boot {
 				return errors.New("ego: cannot confirm the original Space identity")
 			}
-			excluded = primary.ID
+			excluded, excludedNonce = primary.ID, primary.Nonce
 		}
 		pendingInfo, pendingErr := root.Lstat(pending)
 		hasPending := pendingErr == nil
@@ -180,7 +183,7 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporar
 			return errors.New("ego: dedicated Space creation blocked by guard")
 		}
 		started := time.Now()
-		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing, ExcludedSpaceID: excluded, RetiredSpaceID: old.ID})
+		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing, ExcludedSpaceID: excluded, RetiredSpaceID: old.ID, ExcludedNonce: excludedNonce, RetiredNonce: old.Nonce})
 		id, parseErr := strconv.ParseUint(reply.Values["space_id"], 10, 64)
 		if err != nil || ctx.Err() != nil || reply.Status != "ok" || parseErr != nil || id == 0 || id > maxSpaceID {
 			_ = s.guard.Record("outcome_unknown", audit, "", time.Since(started))
