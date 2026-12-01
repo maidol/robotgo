@@ -182,7 +182,7 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporar
 		started := time.Now()
 		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing, ExcludedSpaceID: excluded, RetiredSpaceID: old.ID})
 		id, parseErr := strconv.ParseUint(reply.Values["space_id"], 10, 64)
-		if err != nil || ctx.Err() != nil || reply.Status != "ok" || parseErr != nil || id == 0 || id > maxSpaceID || id == excluded {
+		if err != nil || ctx.Err() != nil || reply.Status != "ok" || parseErr != nil || id == 0 || id > maxSpaceID {
 			_ = s.guard.Record("outcome_unknown", audit, "", time.Since(started))
 			return errors.New("ego: dedicated Space creation unconfirmed; not retrying")
 		}
@@ -239,7 +239,7 @@ func (s *DedicatedSpace) recoverTemporary(ctx context.Context, root *os.Root, in
 		return why
 	}
 	id, err := strconv.ParseUint(reply.Values["space_id"], 10, 64)
-	if len(reply.Values) != 1 || err != nil || id == 0 || id > maxSpaceID || id == primary.ID {
+	if len(reply.Values) != 1 || err != nil || id == 0 || id > maxSpaceID {
 		return spaceLookupFailure("bridge_protocol")
 	}
 	if !s.allowed(ctx) || s.guard.Record("after_read", "recover_temporary_space", "", time.Since(started)) != nil || !s.allowed(ctx) {

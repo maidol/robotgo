@@ -242,8 +242,9 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
       if (existingIDs.has(p.retiredSpaceId ?? p.excludedSpaceId)) return denied;
       await noStop(p.stopPath);
       const created = await taskSpace(title);
-      if (!Number.isSafeInteger(created.spaceId) || created.spaceId < 1 || existingIDs.has(created.spaceId) ||
-          created.spaceId === p.excludedSpaceId) return unknown;
+      // An ID absent before creation may be the retired or original one: Ego
+      // renumbers after it restarts. The title and ownership are checked next.
+      if (!Number.isSafeInteger(created.spaceId) || created.spaceId < 1 || existingIDs.has(created.spaceId)) return unknown;
       await requireSpace(created.spaceId, title);
       return ok({space_id:String(created.spaceId)});
     } catch { return unknown; }
@@ -254,7 +255,7 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
       const hits = (await spaceRegistry()).filter(s => ['name','title','label'].some(k => s[k] === title));
       if (hits.length === 0) return fail('recovery_unconfirmed');
       const {id} = hits[0];
-      if (hits.length !== 1 || hits[0].ownership !== 'agent' || id < 1 || id === p.excludedSpaceId)
+      if (hits.length !== 1 || hits[0].ownership !== 'agent' || id < 1)
         return fail('identity_mismatch');
       const task = await findSpace(id, title);
       if (task === null) return fail('recovery_unconfirmed');

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -343,6 +344,126 @@ func TestDedicatedSpaceRecoversExistingIntentWithoutCreating(t *testing.T) {
 	}
 }
 
+// Ego may give the original numeric ID to a new Space after Ego alone restarts.
+func TestDedicatedSpaceAcceptsReusedOriginalID(t *testing.T) {
+	const primary = `{"boot":"boot","nonce":"0123456789abcdef0123456789abcdef","spaceId":1}`
+	const nonce = "2123456789abcdef0123456789abcdef"
+	for _, mode := range []string{"create", "recover"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{identityFile: primary, pendingFile: "original pending"}
+			if mode == "recover" {
+				files[temporaryIdentityFile] = `{"boot":"boot","nonce":"` + nonce + `","spaceId":0}`
+			}
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var ops []string
+			var temporary, opened string
+			s := newDedicatedSpace(dir, "boot", &controllerGuard{}, func(_ context.Context, p spacePacket) (SpaceResult, error) {
+				ops = append(ops, p.Op)
+				switch {
+				case p.Op == "verify" && p.Nonce == "0123456789abcdef0123456789abcdef":
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_absent": "true"}}, nil
+				case p.Op == "create" || p.Op == "recover":
+					temporary = p.Nonce
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_id": "1"}}, nil
+				case p.Op == "open":
+					opened = p.Nonce
+				}
+				return SpaceResult{Status: "ok"}, nil
+			})
+			if got := s.Call(t.Context(), SpaceRequest{Op: "tabs"}); got.Status != "ok" || got.SpaceMode != "temporary" {
+				t.Fatal(got, ops)
+			}
+			if got := s.Call(t.Context(), SpaceRequest{Op: "open", Tab: "p1", URL: "https://example.test/"}); got.Status != "ok" || opened != temporary {
+				t.Fatal(got, ops)
+			}
+			want := []string{"verify", "create", "tabs", "open"}
+			if mode == "recover" {
+				want = []string{"recover", "tabs", "open"}
+				if temporary != nonce {
+					t.Fatal("recovered another intent")
+				}
+			}
+			if !slices.Equal(ops, want) {
+				t.Fatal(ops)
+			}
+			for name, content := range map[string]string{identityFile: primary, pendingFile: "original pending"} {
+				if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != content {
+					t.Fatalf("original %s changed: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func runSpaceBridgeFixture(t *testing.T, body string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is required for the bridge fixture")
+	}
+	path, err := filepath.Abs("space.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = `
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const { runSpace } = await import(pathToFileURL(process.argv[1]));
+const nonce = '2123456789abcdef0123456789abcdef';
+const title = 'RobotGo dedicated ' + nonce;
+const original = 'RobotGo dedicated 0123456789abcdef0123456789abcdef';
+const clear = async () => {};
+let spaces, selected = [];
+globalThis.listTaskSpaces = async () => spaces;
+`
+	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", head+body, path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixed bridge fixture: %v: %s", err, output)
+	}
+}
+
+func TestDedicatedSpaceBridgeAcceptsReusedOriginalID(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:0, ownership:'user', title:'other'}];
+globalThis.taskSpace = async key => {
+  if (key === title) spaces.push({id:1, ownership:'agent', title});
+  return {spaceId:1, tabs:async () => []};
+};
+assert.deepEqual(await runSpace({op:'create', nonce, stopPath:'fixture', excludedSpaceId:1}, clear), {status:'ok', values:{space_id:'1'}});
+`)
+}
+
+// Creation reports an ID that existed beforehand, and the registry then shows
+// it under the new title, so only the pre-create ID set can reject it.
+func TestDedicatedSpaceBridgeRejectsPresentOriginalID(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+spaces = [{id:1, ownership:'agent', title:original}];
+globalThis.taskSpace = async key => {
+  selected.push(key);
+  if (key === title) spaces = [{id:1, ownership:'agent', title}];
+  return {spaceId:1, tabs:async () => []};
+};
+assert.deepEqual(await runSpace({op:'create', nonce, stopPath:'fixture', excludedSpaceId:1, retiredSpaceId:2}, clear), {status:'outcome_unknown'});
+assert.deepEqual(selected, [title]);
+`)
+}
+
+// The ownership changes between the two registry reads, so only the check in
+// recover itself can reject the first observation.
+func TestDedicatedSpaceBridgeRecoverChecksFirstOwnership(t *testing.T) {
+	runSpaceBridgeFixture(t, `
+let reads = 0;
+globalThis.listTaskSpaces = async () => [{id:3, ownership: ++reads === 1 ? 'user' : 'agent', title}];
+globalThis.taskSpace = async id => ({spaceId:id, tabs:async () => []});
+assert.deepEqual((await runSpace({op:'recover', nonce, stopPath:'fixture', spaceId:0, excludedSpaceId:9}, clear)).values, {space_failure:'identity_mismatch'});
+`)
+}
+
 func TestDedicatedSpaceRejectsUnsupportedTabBeforeDispatch(t *testing.T) {
 	s := &DedicatedSpace{dir: t.TempDir(), guard: &controllerGuard{}, run: func(context.Context, spacePacket) (SpaceResult, error) {
 		t.Error("unsupported tab reached the runner")
@@ -437,7 +558,7 @@ globalThis.taskSpace = async id => {
   return {spaceId:id, tabs:async () => []};
 };
 assert.deepEqual((await runSpace(recover, clear)).values, {space_id:'3'});
-assert.deepEqual((await runSpace({...recover, excludedSpaceId:3}, clear)).values, {space_failure:'identity_mismatch'});
+assert.deepEqual((await runSpace({...recover, excludedSpaceId:3}, clear)).values, {space_id:'3'});
 spaces.push({id:4, ownership:'agent', title});
 assert.deepEqual((await runSpace(recover, clear)).values, {space_failure:'identity_mismatch'});
 spaces = [{id:3, ownership:'agent', title}, {id:3, ownership:'user', title:'other'}];
