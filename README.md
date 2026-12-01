@@ -869,6 +869,18 @@ connections to the same URL, not two servers or ports.
   regular files, up to 32 MiB total. Decode `data_base64` in each chunk, advance
   with `next_offset` until `eof`, and compare the returned size and SHA-256.
 
+Every successful `ego_script_start`, `ego_script_status` and `ego_script_cancel`
+response includes a boolean `slot_held`: whether this task still blocks a new
+key. It is `true` for `starting`, `running` and `stopping` (a cancel receipt is
+not a release), `false` for `not_started`, `succeeded` and `failed`, and `true`
+for `outcome_unknown` until startup or administrator recovery releases that
+task's fence; after release it is `false` while the state stays
+`outcome_unknown`. For example, `{"state":"stopping","slot_held":true}` means
+wait and poll status; `{"state":"outcome_unknown","slot_held":true}` means the
+slot stays blocked until recovery. `false` does not mean a new key will be
+admitted: another task, the 256-admission cap, readiness or a journal fault can
+still refuse it.
+
 Results and artifact snapshots are available for up to 30 minutes while the
 process stays running. The journal caps admissions at 256; it never evicts an
 unresolved task. Do not replay an `outcome_unknown` job, make a new key for the

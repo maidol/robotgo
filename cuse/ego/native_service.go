@@ -81,6 +81,7 @@ func (j nativeJob) hasResult() bool {
 
 func jobView(j nativeJob) map[string]any {
 	body := map[string]any{"job_id": j.ID, "state": j.Status, "result_available": j.hasResult()}
+	body["slot_held"] = j.Status == "starting" || j.Status == "running" || j.Status == "stopping" || j.fencesSlot()
 	if j.hasResult() {
 		r := j.result
 		body["finished_at"], body["exit_code"] = j.finished, r.ExitCode
