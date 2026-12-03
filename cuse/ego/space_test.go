@@ -16,9 +16,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestDedicatedSpaceInitializesOnFirstAllowedCall(t *testing.T) {
@@ -752,5 +754,125 @@ func TestDedicatedSpaceDoesNotRetryUnconfirmedCreation(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("creation attempts=%d", calls)
+	}
+}
+
+func TestSpaceCallTimeoutReasons(t *testing.T) {
+	tabs := SpaceRequest{Op: "tabs"}
+	replacedWant := SpaceResult{Status: "denied", Reason: "space_replaced_retry", SpaceMode: "temporary"}
+	timeoutWant := SpaceResult{Status: "denied", Reason: "timeout"}
+	otherWant := SpaceResult{Status: "denied", Reason: "browser_or_guard"}
+	for _, tc := range []struct {
+		name       string
+		req        SpaceRequest
+		lose, cold bool
+		end        string
+		want       SpaceResult
+		creates    int
+	}{
+		{"replaced_cached", tabs, true, false, "deadline", replacedWant, 2},
+		{"replaced_cold", tabs, true, true, "deadline", replacedWant, 2},
+		{"tabs", tabs, false, false, "deadline", timeoutWant, 1},
+		{"read", SpaceRequest{Op: "read", Tab: "p1"}, false, false, "deadline", timeoutWant, 1},
+		{"cancelled", tabs, false, false, "cancel", otherWant, 1},
+		{"runner_error", tabs, false, false, "error", otherWant, 1},
+		{"write", SpaceRequest{Op: "scroll", Tab: "p1", Direction: "down"}, false, false, "deadline", SpaceResult{Status: "outcome_unknown"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			guard := &controllerGuard{}
+			var creates int
+			var lost, hang bool
+			var cancel context.CancelFunc
+			run := func(ctx context.Context, p spacePacket) (SpaceResult, error) {
+				switch {
+				case p.Op == "create":
+					creates++
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_id": strconv.Itoa(creates + 30)}}, nil
+				case lost && p.spaceIdentity.ID == 31:
+					return SpaceResult{Status: "ok", Values: map[string]string{"space_absent": "true"}}, nil
+				case hang:
+					switch tc.end {
+					case "error":
+						return SpaceResult{}, errors.New("cli failed")
+					case "cancel":
+						cancel()
+					}
+					<-ctx.Done()
+					return SpaceResult{}, ctx.Err()
+				}
+				return SpaceResult{Status: "ok"}, nil
+			}
+			s := newDedicatedSpace(dir, "boot", guard, run)
+			if got := s.Call(t.Context(), tabs); got.Status != "ok" {
+				t.Fatal(got)
+			}
+			if tc.cold {
+				s = newDedicatedSpace(dir, "boot", guard, run)
+			}
+			lost, hang = tc.lose, true
+			ctx, stop := context.WithTimeout(t.Context(), time.Second)
+			defer stop()
+			cancel = stop
+			if got := s.Call(ctx, tc.req); !reflect.DeepEqual(got, tc.want) || creates != tc.creates {
+				t.Fatalf("got %+v creates %d", got, creates)
+			}
+			audited := guard.phases[len(guard.phases)-1] == "timeout"
+			if wantAudit := tc.want.Reason == "timeout" || tc.want.Reason == "space_replaced_retry"; audited != wantAudit {
+				t.Fatal(guard.phases)
+			}
+			if tc.req.Op != "tabs" {
+				return
+			}
+			hang = false
+			if got := s.Call(t.Context(), tabs); got.Status != "ok" || creates != tc.creates {
+				t.Fatal(got, creates)
+			}
+		})
+	}
+}
+
+func TestSpaceCallTimeoutReasonsRetire(t *testing.T) {
+	for _, cold := range []bool{false, true} {
+		dir := t.TempDir()
+		guard := &controllerGuard{}
+		var creates int
+		lost := map[uint64]bool{}
+		var hang bool
+		run := func(ctx context.Context, p spacePacket) (SpaceResult, error) {
+			switch {
+			case p.Op == "create":
+				creates++
+				return SpaceResult{Status: "ok", Values: map[string]string{"space_id": strconv.Itoa(creates + 30)}}, nil
+			case lost[p.spaceIdentity.ID]:
+				return SpaceResult{Status: "ok", Values: map[string]string{"space_absent": "true"}}, nil
+			case hang:
+				<-ctx.Done()
+				return SpaceResult{}, ctx.Err()
+			}
+			return SpaceResult{Status: "ok"}, nil
+		}
+		s := newDedicatedSpace(dir, "boot", guard, run)
+		tabs := SpaceRequest{Op: "tabs"}
+		s.Call(t.Context(), tabs)
+		lost[31] = true
+		if got := s.Call(t.Context(), tabs); got.Status != "ok" || got.SpaceMode != "temporary" || creates != 2 {
+			t.Fatal(got, creates)
+		}
+		if cold {
+			s = newDedicatedSpace(dir, "boot", guard, run)
+		}
+		lost[32], hang = true, true
+		ctx, stop := context.WithTimeout(t.Context(), time.Second)
+		got := s.Call(ctx, tabs)
+		stop()
+		want := SpaceResult{Status: "denied", Reason: "space_replaced_retry", SpaceMode: "temporary"}
+		if !reflect.DeepEqual(got, want) || creates != 3 {
+			t.Fatalf("cold=%v got %+v creates %d phases %v", cold, got, creates, guard.phases)
+		}
+		hang = false
+		if got := s.Call(t.Context(), tabs); got.Status != "ok" || creates != 3 {
+			t.Fatal(got, creates)
+		}
 	}
 }

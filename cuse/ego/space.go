@@ -386,7 +386,9 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	if !s.allowed(ctx) || s.guard.Record(before, audit, "", time.Since(start)) != nil || !s.allowed(ctx) {
 		return deny("guard")
 	}
-	recovered := false
+	// replaced is set only when this call created a replacement Space; a
+	// recovered Space was not created here.
+	recovered, replaced := false, false
 	if refresh {
 		var err error
 		if tempExists && saved.ID == 0 {
@@ -400,6 +402,7 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 			if errors.Is(err, errSpaceAbsent) && r.Op == "tabs" {
 				err = s.initialize(ctx, root, true, !tempExists, tempExists)
 				recovered = err == nil
+				replaced = recovered
 			}
 		}
 		if err != nil {
@@ -444,6 +447,7 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		if s.initialize(ctx, root, true, !s.temporary, s.temporary) != nil {
 			return deny("space_unavailable")
 		}
+		replaced = true
 		if !s.allowed(ctx) {
 			return deny("guard")
 		}
@@ -479,7 +483,16 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		}
 	}
 	if !write {
-		return deny("browser_or_guard")
+		// The deadline is this call's: callTimeout or the caller's earlier one.
+		if ctx.Err() != context.DeadlineExceeded {
+			return deny("browser_or_guard")
+		}
+		reason := "timeout"
+		if replaced {
+			reason = "space_replaced_retry"
+		}
+		_ = s.guard.Record("timeout", audit, "", time.Since(start))
+		return SpaceResult{Status: "denied", Reason: reason, SpaceMode: mode}
 	}
 	auditErr := s.guard.Record("outcome_unknown", audit, "", time.Since(start))
 	if r.Op == "batch" && err == nil && ctx.Err() == nil && auditErr == nil && out.Status == "outcome_unknown" {
