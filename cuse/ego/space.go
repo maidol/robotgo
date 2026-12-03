@@ -58,6 +58,55 @@ func lookupFailure(reply SpaceResult) spaceLookupFailure {
 	return "bridge_protocol"
 }
 
+// denialReason accepts only the fixed codes space.mjs may report.
+func denialReason(code string) string {
+	switch code {
+	case "stopped", "space_absent", "tab_unavailable", "tab_occupied", "tab_not_web", "page_changed",
+		"element_unavailable", "identity_mismatch", "registry_unavailable", "registry_not_array",
+		"registry_id_missing", "registry_id_invalid_number", "registry_id_decimal_string",
+		"registry_id_other", "space_lookup_failed", "space_lookup_mismatch":
+		return code
+	}
+	return "browser_or_guard"
+}
+
+// Hint tells the caller what to do next. It is fixed text, empty when there is
+// nothing more to say than the reason itself.
+func Hint(status, reason string) string {
+	if status == "outcome_unknown" {
+		return "The write may or may not have happened. Do not repeat it. Further writes stay locked; reads still work."
+	}
+	switch reason {
+	case "write_locked":
+		return "An earlier write is unconfirmed. Reads still work. Check the page and do not repeat that write. To write again, the user can close this Space in Ego, then call ego_tabs for a new temporary Space."
+	case "boot_changed":
+		return "Windows restarted since the Space was saved. The user must reset the saved Ego state; see the README."
+	case "busy", "busy_or_unavailable":
+		return "Another Ego call holds the Space, or its state directory cannot be opened."
+	case "stopped":
+		return "The STOP file is active."
+	case "space_absent", "space_select_required":
+		return "Call ego_tabs first."
+	case "tab_unavailable":
+		return "Call ego_tabs and use a listed managed tab."
+	case "tab_occupied":
+		return "The tab already holds a page; use ego_navigate."
+	case "tab_not_web":
+		return "The tab has no web page; use ego_open or ego_navigate first."
+	case "page_changed":
+		return "The page changed during the call; call ego_read again."
+	case "element_unavailable":
+		return "Call ego_read for current control IDs; only visible, enabled controls of a supported type work."
+	case "browser_or_guard":
+		return "Unclassified browser failure; this does not by itself mean a guard blocked the call."
+	case "timeout":
+		return "The call ran out of time. You may call it again."
+	case "space_replaced_retry":
+		return "A replacement temporary Space was created. Call ego_tabs again; if that also fails, stop and check Ego."
+	}
+	return ""
+}
+
 // SpaceRequest contains only parameters for fixed browser operations.
 type SpaceRequest struct {
 	Op          string `json:"op"`
@@ -199,8 +248,11 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporar
 	case err != nil:
 		return err
 	default:
-		if existing.Boot != s.boot || existing.ID == 0 {
-			return errors.New("ego: dedicated Space cannot be reused; boot changed or creation unconfirmed")
+		if existing.Boot != s.boot {
+			return spaceLookupFailure("boot_changed")
+		}
+		if existing.ID == 0 {
+			return errors.New("ego: dedicated Space cannot be reused; creation unconfirmed")
 		}
 		if !s.allowed(ctx) {
 			return errors.New("ego: dedicated Space verification blocked by guard")

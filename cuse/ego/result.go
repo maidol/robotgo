@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"slices"
 	"unicode/utf8"
 )
@@ -24,6 +25,8 @@ const (
 	maxBridgeOutput    = 16 << 10
 )
 
+var bridgeReason = regexp.MustCompile(`^[a-z_]{1,32}$`)
+
 var (
 	errBridgeOutput = errors.New("ego: bridge output exceeds limit")
 	errBridgeRecord = errors.New("ego: invalid bridge result record")
@@ -32,6 +35,7 @@ var (
 
 type bridgeRecord struct {
 	Status     string
+	Reason     string // only with status "denied"; see denialReason
 	DocumentID string
 	Matches    map[string]int
 	Values     map[string]string
@@ -104,28 +108,33 @@ func parseBridgeResult(exitCode int, stdout, stderr []byte) (bridgeRecord, error
 	record := bridgeRecord{Status: status}
 	if d.More() {
 		key, err := d.Token()
-		if err != nil || status != "ok" {
+		if err == nil && key == "reason" && status == "denied" {
+			if d.Decode(&record.Reason) != nil || !bridgeReason.MatchString(record.Reason) {
+				return bridgeRecord{}, errBridgeRecord
+			}
+		} else if err != nil || status != "ok" {
 			return bridgeRecord{}, errBridgeRecord
-		}
-		if key == "documentId" {
-			if d.Decode(&record.DocumentID) != nil || !validDocumentID(record.DocumentID) {
+		} else {
+			if key == "documentId" {
+				if d.Decode(&record.DocumentID) != nil || !validDocumentID(record.DocumentID) {
+					return bridgeRecord{}, errBridgeRecord
+				}
+				if tok, err := d.Token(); err != nil || tok != "matches" {
+					return bridgeRecord{}, errBridgeRecord
+				}
+				record.Matches, err = decodeBridgeMatches(d)
+				if err != nil {
+					return bridgeRecord{}, err
+				}
+				key, err = d.Token()
+			}
+			if err != nil || key != "values" {
 				return bridgeRecord{}, errBridgeRecord
 			}
-			if tok, err := d.Token(); err != nil || tok != "matches" {
-				return bridgeRecord{}, errBridgeRecord
-			}
-			record.Matches, err = decodeBridgeMatches(d)
+			record.Values, err = decodeBridgeValues(d)
 			if err != nil {
 				return bridgeRecord{}, err
 			}
-			key, err = d.Token()
-		}
-		if err != nil || key != "values" {
-			return bridgeRecord{}, errBridgeRecord
-		}
-		record.Values, err = decodeBridgeValues(d)
-		if err != nil {
-			return bridgeRecord{}, err
 		}
 	}
 	if tok, err := d.Token(); err != nil || tok != json.Delim('}') {

@@ -77,6 +77,9 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 			if r.Reason != "" {
 				body["reason"] = r.Reason
 			}
+			if hint := ego.Hint(r.Status, r.Reason); hint != "" {
+				body["hint"] = hint
+			}
 			if r.Values != nil {
 				if spec.op == "new_tab" {
 					body["tab"] = r.Values["tab"]

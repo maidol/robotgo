@@ -116,7 +116,7 @@ func (r WindowsRunner) runSpace(ctx context.Context, p spacePacket) (SpaceResult
 	}
 	out := SpaceResult{Status: rec.Status, Values: rec.Values, Image: image}
 	if rec.Status == "denied" {
-		out.Reason = "browser_or_guard"
+		out.Reason = denialReason(rec.Reason)
 	}
 	return out, nil
 }

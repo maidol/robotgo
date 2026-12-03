@@ -5,6 +5,8 @@ import { rename, writeFile } from 'node:fs/promises';
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const ok = values => values === undefined ? {status:'ok'} : {status:'ok', values};
 const denied = {status:'denied'};
+// Fixed codes only: never forward a browser error or page content.
+const refuse = reason => ({status:'denied', reason});
 const unknown = {status:'outcome_unknown'};
 const writes = new Set(['open', 'navigate', 'click', 'fill', 'scroll']);
 
@@ -39,6 +41,7 @@ function tabDisplayURL(value) {
 // Space metadata comes from Ego, never from a page. Recovery uses the
 // persisted random title to find a candidate and opens it only by numeric ID.
 class SpaceFailure extends Error {}
+class Stopped extends Error {}
 
 async function spaceRegistry() {
   let spaces;
@@ -237,13 +240,14 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
   return receipt('ok');
 }
 
-export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
+export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
+  const noStop = async path => { try { await checkStop(path); } catch { throw new Stopped(); } };
   if (p.op === 'batch' && !validBatch(p.actions)) return denied;
   if (!/^[a-f0-9]{32}$/.test(p.nonce) || typeof p.stopPath !== 'string') return denied;
   const title = 'RobotGo dedicated ' + p.nonce;
   const inspect = p.op === 'verify' || p.op === 'tabs' || p.op === 'recover';
   const fail = reason => inspect ? ok({space_failure:reason}) : denied;
-  try { await noStop(p.stopPath); } catch { return fail('guard'); }
+  try { await noStop(p.stopPath); } catch { return inspect ? fail('guard') : p.op === 'create' ? denied : refuse('stopped'); }
   if (p.op === 'create') {
     try {
       // Even a same-named Space is never adopted on creation.
@@ -286,7 +290,7 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
   let actionStarted = false;
   try {
     const task = await findSpace(p.spaceId, title);
-    if (task === null) return inspect ? ok({space_absent:'true'}) : denied;
+    if (task === null) return inspect ? ok({space_absent:'true'}) : refuse('space_absent');
     if (p.op === 'verify') return ok();
     if (p.op === 'tabs') {
       try {
@@ -308,7 +312,7 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
     }
     if (p.op === 'open' && p.tab !== 'p1') return denied;
     const tab = managedTab(tabs, p.tab, p.spaceId);
-    if (!tab) return denied;
+    if (!tab) return refuse('tab_unavailable');
     const {page, targetId} = tab;
     const currentTab = async () => {
       const current = managedTab(await (await requireSpace(p.spaceId,title)).tabs(), p.tab, p.spaceId);
@@ -318,37 +322,43 @@ export async function runSpace(p, noStop, claimWrite = claimBatchWrite) {
     if (p.op === 'open' || p.op === 'navigate') {
       // Ego starts this Space with p1. Open may use that default tab, but
       // must never replace its web page or try to allocate a new label.
-      if (p.op === 'open' && tab.url !== 'chrome://newtab/') return denied;
-      if (!webURL(p.url) || !await isCurrent()) return denied;
+      if (p.op === 'open' && tab.url !== 'chrome://newtab/') return refuse('tab_occupied');
+      if (!webURL(p.url)) return denied;
+      if (!await isCurrent()) return refuse('page_changed');
       await noStop(p.stopPath);
       actionStarted = true;
       await page.goto(p.url, {timeout:10000});
       const after = await currentTab();
       return after && webURL(after.url) ? ok() : unknown;
     }
-    if (!webURL(tab.url)) return denied;
+    if (!webURL(tab.url)) return refuse('tab_not_web');
     if (p.op === 'screenshot') {
       const shot = await page.cdp('Page.captureScreenshot', {format:'jpeg',quality:65,captureBeyondViewport:false});
-      if (!await isCurrent() || typeof shot?.data !== 'string' || shot.data.length > 2800000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(shot.data)) return denied;
+      if (!await isCurrent()) return refuse('page_changed');
+      if (typeof shot?.data !== 'string' || shot.data.length > 2800000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(shot.data)) return denied;
       await writeFile(new URL('screenshot.jpg', import.meta.url), Buffer.from(shot.data,'base64'), {flag:'wx'});
       return ok();
     }
     if (!['read','click','fill','scroll','batch'].includes(p.op)) return denied;
     if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
-    const doc = await pinnedDocument(page, tab.url);
+    let doc;
+    try { doc = await pinnedDocument(page, tab.url); }
+    catch (err) { return err?.message === 'document' ? refuse('page_changed') : denied; }
     if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent, claimWrite);
-    if (!await doc.same() || !await isCurrent()) return denied;
+    if (!await doc.same() || !await isCurrent()) return refuse('page_changed');
     await noStop(p.stopPath);
     actionStarted = writes.has(p.op);
     const reply = await callDocument(page, doc, {op:p.op,id:p.element,text:p.text,direction:p.direction,url:tab.url});
     if (reply?.exceptionDetails) return actionStarted ? unknown : denied;
     const value = reply?.result?.value;
-    if (value === 'denied') return denied;
-    if (!await isCurrent() || !await doc.same()) return actionStarted ? unknown : denied;
+    if (value === 'denied') return refuse('element_unavailable');
+    if (!await isCurrent() || !await doc.same()) return actionStarted ? unknown : refuse('page_changed');
     if (p.op === 'read' && value && typeof value === 'object') return ok(chunks(JSON.stringify(value)));
     return value === 'ok' ? ok() : actionStarted ? unknown : denied;
   } catch (err) {
     if (inspect && err instanceof SpaceFailure) return fail(err.message);
-    return actionStarted ? unknown : denied;
+    if (actionStarted) return unknown;
+    if (err instanceof Stopped) return inspect || p.op === 'create' ? denied : refuse('stopped');
+    return err instanceof SpaceFailure ? refuse(err.message) : denied;
   }
 }
