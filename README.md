@@ -861,6 +861,13 @@ connections to the same URL, not two servers or ports.
 - `ego_script_start`: `request_id`, UTF-8 ESM `source` (up to 64 KiB), optional
   `timeout_seconds` (default 120, range 1–600). Save the key before sending and
   reuse it for retries. There is one slot, no queue and no automatic replay.
+  Signal failure with `throw`. If the script calls `process.exit` before it has
+  finished loading (including from its own callbacks while a top-level `await`
+  is pending), the task is `failed` and RobotGo appends a line to `stderr`. After
+  the script has returned, a non-zero exit is `outcome_unknown` and holds the slot
+  until offline recovery; a zero exit is `succeeded`. Ending the process another
+  way (`process.kill`, `process.reallyExit` before the script returns or with a
+  non-zero code after it, or a crash) is `outcome_unknown`.
 - `ego_script_status`: `job_id`. Poll for state and terminal output. Exit code
   and output may be unavailable; a server restart retains the journal, not
   the in-memory result. Up to 64 KiB each of stdout and stderr is captured.

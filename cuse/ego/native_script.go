@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -46,6 +47,8 @@ func (c *nativeCapture) Write(p []byte) (int, error) {
 	_, _ = c.buf.Write(p)
 	return n, nil // Keep draining the pipe after the capture budget is used.
 }
+
+const nativeExitedLine = "RobotGo: the script called process.exit while loading."
 
 func launchNativeScript(ctx context.Context, exe string, args []string, dir string) nativeExecution {
 	if !filepath.IsAbs(exe) || !filepath.IsAbs(dir) || ctx.Err() != nil {
@@ -75,7 +78,16 @@ func launchNativeScript(ctx context.Context, exe string, args []string, dir stri
 		}
 		var exitErr *exec.ExitError
 		if waitErr == nil || errors.As(waitErr, &exitErr) {
-			out.Status = nativeScriptOutcome(dir, code, ctx.Err() != nil)
+			var exited bool
+			out.Status, exited = nativeScriptOutcome(dir, code, ctx.Err() != nil)
+			if exited {
+				// Added here, not by the script, so it does not depend on the
+				// runtime flushing output while it exits.
+				if out.Stderr != "" && !strings.HasSuffix(out.Stderr, "\n") {
+					out.Stderr += "\n"
+				}
+				out.Stderr += nativeExitedLine + "\n"
+			}
 		}
 	}
 	return out
@@ -102,35 +114,38 @@ func stageNativeScript(dir, source string) error {
 }
 
 // Neither a wrapper receipt nor CLI exit is proof that detached work has ended.
-func nativeScriptOutcome(dir string, exitCode int, interrupted bool) string {
+// exited reports a failure caused by the script calling process.exit.
+func nativeScriptOutcome(dir string, exitCode int, interrupted bool) (status string, exited bool) {
 	const unknown = "outcome_unknown"
 	if interrupted || exitCode < 0 {
-		return unknown
+		return unknown, false
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return unknown
+		return unknown, false
 	}
 	defer root.Close()
 	info, err := root.Lstat("result")
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 9 {
-		return unknown
+		return unknown, false
 	}
 	f, err := root.Open("result")
 	if err != nil {
-		return unknown
+		return unknown, false
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, 10))
 	if err != nil {
-		return unknown
+		return unknown, false
 	}
 	switch {
 	case exitCode == 0 && string(b) == "returned\n":
-		return "succeeded"
+		return "succeeded", false
 	case exitCode > 0 && string(b) == "threw\n":
-		return "failed"
+		return "failed", false
+	case exitCode == 1 && string(b) == "exited\n":
+		return "failed", true
 	default:
-		return unknown
+		return unknown, false
 	}
 }

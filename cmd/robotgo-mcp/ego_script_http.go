@@ -42,7 +42,7 @@ func newEgoScriptHandler(tasks egoScriptTasks) http.Handler {
 		Offset   int    `json:"offset"`
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "robotgo-ego-script", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "ego_script_start", Description: "Start one trusted native Ego ESM task, or recover it by request_id. Obtain confirmation before sending or submitting data."},
+	mcp.AddTool(server, &mcp.Tool{Name: "ego_script_start", Description: "Start one trusted native Ego ESM task, or recover it by request_id. Obtain confirmation before sending or submitting data. Signal failure with throw. process.exit before the script has finished loading records failed; after it has returned, a non-zero exit records outcome_unknown and holds the slot until offline recovery, and a zero exit records succeeded."},
 		func(_ context.Context, _ *mcp.CallToolRequest, a startArgs) (*mcp.CallToolResult, any, error) {
 			return scriptToolResult(tasks.Start(owner, a.RequestID, a.Source, a.Timeout))
 		})

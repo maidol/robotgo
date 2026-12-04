@@ -26,7 +26,7 @@ func TestNativeScriptReceipt(t *testing.T) {
 	for _, tc := range []struct{ name, source, want string }{
 		{"return", `import { writeFileSync } from 'node:fs'; import { join } from 'node:path'; await Promise.resolve(); writeFileSync(join(globalThis.ROBOTGO_ARTIFACT_DIR, 'example.txt'), 'fixture');`, "succeeded"},
 		{"throw", `await Promise.reject(new Error('expected fixture failure'));`, "failed"},
-		{"exit without receipt", `process.exit(0);`, "outcome_unknown"},
+		{"top-level exit", `process.exit(0);`, "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -38,7 +38,7 @@ func TestNativeScriptReceipt(t *testing.T) {
 			if cmd.ProcessState == nil {
 				t.Fatal("Node did not start")
 			}
-			if got := nativeScriptOutcome(dir, cmd.ProcessState.ExitCode(), false); got != tc.want {
+			if got, _ := nativeScriptOutcome(dir, cmd.ProcessState.ExitCode(), false); got != tc.want {
 				t.Fatalf("got %s, want %s (exit %d)", got, tc.want, cmd.ProcessState.ExitCode())
 			}
 			if tc.want == "succeeded" {
@@ -90,8 +90,26 @@ func TestNativeScriptOutcomeDisagreement(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := nativeScriptOutcome(dir, tc.exitCode, tc.interrupted); got != "outcome_unknown" {
+			if got, _ := nativeScriptOutcome(dir, tc.exitCode, tc.interrupted); got != "outcome_unknown" {
 				t.Fatalf("got %s, want outcome_unknown", got)
+			}
+		})
+	}
+}
+
+func TestNativeScriptExitedReceiptDisagreement(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		exitCode    int
+		interrupted bool
+	}{{"exit code 0", 0, false}, {"other exit code", 3, false}, {"interrupted", 1, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "result"), []byte("exited\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got, exited := nativeScriptOutcome(dir, tc.exitCode, tc.interrupted); got != "outcome_unknown" || exited {
+				t.Fatal(got, exited)
 			}
 		})
 	}
