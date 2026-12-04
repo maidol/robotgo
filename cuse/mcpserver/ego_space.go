@@ -35,7 +35,7 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 		{"screenshot", "Return a viewport screenshot of one Ego tab.", []string{"tab"}},
 		{"scroll", "Scroll one Ego tab up or down.", []string{"tab", "direction"}},
 		{"click", "Click a visible button of type=button by its live DOM ID. Obtain confirmation before any action that sends or submits data.", []string{"tab", "element"}},
-		{"fill", "Fill a visible textarea or text/search input by its live DOM ID without submitting it. Other input types, such as email, are refused.", []string{"tab", "element", "text"}},
+		{"fill", "Fill a visible textarea or text/search input by its live DOM ID without submitting it. Other input types, such as email, are refused. Text with line breaks needs a textarea.", []string{"tab", "element", "text"}},
 		{"batch", "Run 1–12 fill, click or read actions in order on one document in the specified managed tab. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data.", []string{"tab", "actions_json"}},
 	} {
 		props := make(map[string]any, len(spec.fields))

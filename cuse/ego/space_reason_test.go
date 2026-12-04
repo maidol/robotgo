@@ -190,7 +190,7 @@ func TestHintText(t *testing.T) {
 		{"denied", "tab_occupied", "The tab already holds a page; use ego_navigate."},
 		{"denied", "tab_not_web", "The tab has no web page; use ego_open or ego_navigate first."},
 		{"denied", "page_changed", "The page changed during the call; call ego_read again."},
-		{"denied", "element_unavailable", "Call ego_read for current control IDs; only visible, enabled controls work: fill needs a textarea or a text/search input, click needs a button of type button."},
+		{"denied", "element_unavailable", "Call ego_read for current control IDs; only visible, enabled controls work: fill needs a textarea or a text/search input (no line breaks in an input), click needs a button of type button."},
 		{"denied", "browser_or_guard", "Unclassified browser failure; this does not by itself mean a guard blocked the call."},
 		{"denied", "timeout", "The call ran out of time. You may call it again."},
 		{"denied", "space_replaced_retry", "A replacement temporary Space was created. Call ego_tabs again; if that also fails, stop and check Ego."},

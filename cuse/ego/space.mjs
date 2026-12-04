@@ -142,6 +142,8 @@ function operate({op, id, text, direction, url, observeClick}) {
   } else {
     if (op !== 'fill' || !(el instanceof HTMLTextAreaElement ||
       (el instanceof HTMLInputElement && ['text','search'].includes(el.type))) || el.readOnly) return 'denied';
+    // A single-line input drops line breaks, so the value check could never confirm the write.
+    if (el instanceof HTMLInputElement && /[\r\n]/.test(text)) return 'denied';
     // Bypass instance accessors so controlled fields can detect the input.
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, text);
