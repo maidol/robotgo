@@ -46,7 +46,7 @@ func newEgoScriptHandler(tasks egoScriptTasks) http.Handler {
 		func(_ context.Context, _ *mcp.CallToolRequest, a startArgs) (*mcp.CallToolResult, any, error) {
 			return scriptToolResult(tasks.Start(owner, a.RequestID, a.Source, a.Timeout))
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "ego_script_status", Description: "Read task state and available results."},
+	mcp.AddTool(server, &mcp.Tool{Name: "ego_script_status", Description: "Read task state and available results. Output and artifacts are held in memory for a limited time (default 30 minutes, set by --ego-script-result-ttl) and are lost on restart, so read them soon after the task finishes."},
 		func(_ context.Context, _ *mcp.CallToolRequest, a jobArgs) (*mcp.CallToolResult, any, error) {
 			return scriptToolResult(tasks.Status(owner, a.ID))
 		})

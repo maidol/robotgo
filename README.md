@@ -892,8 +892,16 @@ slot stays blocked until recovery. `false` does not mean a new key will be
 admitted: another task, the 256-admission cap, readiness or a journal fault can
 still refuse it.
 
-Results and artifact snapshots are available for up to 30 minutes while the
-process stays running. The journal caps admissions at 256; it never evicts an
+Results and artifact snapshots are held in memory for 30 minutes after a task
+finishes, and are lost when the process restarts. `--ego-script-result-ttl`
+changes that time (1m to 24h, Go duration syntax; requires `--ego-script`), and
+`result_expires_at` in the status response shows it for each task. Past the
+first 30 minutes, artifacts are kept on a best-effort basis: when stored
+artifacts would block a new task, the oldest of those results lose their
+artifacts. Their `stdout` and `stderr` remain, and status reports
+`artifacts_evicted: true`.
+
+The journal caps admissions at 256; it never evicts an
 unresolved task. Do not replay an `outcome_unknown` job, make a new key for the
 same operation, or delete the journal to clear the fence. There is no online
 reset or journal rotation; omit `--ego-script` if the script service cannot

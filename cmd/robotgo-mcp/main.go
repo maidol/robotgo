@@ -28,6 +28,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/go-vgo/robotgo/cuse"
 	"github.com/go-vgo/robotgo/cuse/guard"
@@ -74,6 +75,8 @@ type config struct {
 	egoScript         bool
 	initScriptJournal bool
 	scriptToken       string
+
+	egoScriptResultTTL time.Duration
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependencies) int {
@@ -261,6 +264,7 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	flags.BoolVar(&cfg.egoAuto, "ego", false, "use a dedicated Ego browser Space (Windows loopback HTTP only)")
 	flags.BoolVar(&cfg.egoScript, "ego-script", false, "allow trusted native Ego scripts with a separate bearer (requires --ego)")
 	flags.BoolVar(&cfg.initScriptJournal, "init-ego-script-journal", false, "create the native script journal on first setup only (requires --ego-script)")
+	flags.DurationVar(&cfg.egoScriptResultTTL, "ego-script-result-ttl", 30*time.Minute, "how long native script results stay readable, 1m to 24h (requires --ego-script)")
 	flags.StringVar(&cfg.transport, "transport", cfg.transport, "MCP transport: stdio or http")
 	flags.StringVar(&cfg.addr, "addr", cfg.addr, "HTTP listen address (loopback only)")
 	flags.IntVar(&cfg.maxLongEdge, "max-long-edge", cfg.maxLongEdge, "maximum screenshot long edge")
@@ -272,7 +276,9 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	if err := flags.Parse(args); err != nil {
 		return config{}, fmt.Errorf("robotgo-mcp: %w", err)
 	}
+	var resultTTLSet bool
 	flags.Visit(func(f *flag.Flag) {
+		resultTTLSet = resultTTLSet || f.Name == "ego-script-result-ttl"
 		if f.Name == "protected-windows" {
 			raw := strings.TrimSpace(protectedWindowsFlag)
 			if raw == "" {
@@ -314,6 +320,12 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	}
 	if cfg.initScriptJournal && !cfg.egoScript {
 		return config{}, errors.New("robotgo-mcp: --init-ego-script-journal requires --ego-script")
+	}
+	if resultTTLSet && !cfg.egoScript {
+		return config{}, errors.New("robotgo-mcp: --ego-script-result-ttl requires --ego-script")
+	}
+	if cfg.egoScriptResultTTL < time.Minute || cfg.egoScriptResultTTL > 24*time.Hour {
+		return config{}, errors.New("robotgo-mcp: --ego-script-result-ttl must be between 1m and 24h")
 	}
 	if cfg.egoScript {
 		if !cfg.egoAuto {

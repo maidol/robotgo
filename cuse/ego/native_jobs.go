@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -28,6 +29,10 @@ import (
 )
 
 const nativeJobLimit = 256
+
+// nativeResultFloor is the default result lifetime. A result younger than this
+// is never evicted to make room, whatever lifetime is configured.
+const nativeResultFloor = 30 * time.Minute
 
 var (
 	errNativeBusy     = errors.New("native script slot unavailable")
@@ -58,6 +63,9 @@ type nativeJob struct {
 	stop     context.CancelFunc
 	result   nativeExecution
 	finished time.Time
+	expires  time.Time
+
+	artifactsEvicted bool
 }
 
 // The journal belongs to a single manager in the service state directory,
@@ -72,6 +80,8 @@ type nativeJobs struct {
 	busy    bool
 	broken  bool
 	ready   func() bool
+
+	resultTTL time.Duration
 }
 
 func openNativeJobs(ctx context.Context, path string, run func(context.Context, string, string) nativeExecution) (*nativeJobs, error) {
@@ -110,7 +120,7 @@ func loadNativeJobs(ctx context.Context, path string, run func(context.Context, 
 }
 
 func restoreNativeJobs(ctx context.Context, records map[string]nativeJobRecord, run func(context.Context, string, string) nativeExecution) *nativeJobs {
-	m := &nativeJobs{ctx: ctx, run: run, jobs: make(map[string]nativeJob, len(records))}
+	m := &nativeJobs{ctx: ctx, run: run, jobs: make(map[string]nativeJob, len(records)), resultTTL: nativeResultFloor}
 	for id, r := range records {
 		m.jobs[id] = nativeJob{nativeJobRecord: r}
 		m.busy = m.busy || r.fencesSlot()
@@ -253,7 +263,8 @@ func (m *nativeJobs) start(owner, requestID, source string, seconds int) (native
 	if m.ready != nil && !m.ready() {
 		return nativeJob{}, errNativeBusy
 	}
-	retained := 0
+	retained, evictable := 0, 0
+	var old []string // finished at least nativeResultFloor ago, with artifacts
 	for id, job := range m.jobs {
 		if !job.hasResult() {
 			if !job.finished.IsZero() {
@@ -262,12 +273,21 @@ func (m *nativeJobs) start(owner, requestID, source string, seconds int) (native
 			}
 			continue
 		}
-		for _, a := range job.result.artifacts {
-			retained += len(a.data)
+		size := job.result.artifactBytes()
+		retained += size
+		if size > 0 && time.Since(job.finished) >= nativeResultFloor {
+			evictable += size
+			old = append(old, id)
 		}
 	}
-	if retained > 3*nativeArtifactLimit {
+	// Refuse before touching anything when eviction could not make room.
+	if retained-evictable > 3*nativeArtifactLimit {
 		return nativeJob{}, errNativeBusy
+	}
+	slices.SortFunc(old, func(a, b string) int { return m.jobs[a].finished.Compare(m.jobs[b].finished) })
+	evict := 0
+	for ; retained > 3*nativeArtifactLimit; evict++ {
+		retained -= m.jobs[old[evict]].result.artifactBytes()
 	}
 	done := make(chan struct{})
 	job := nativeJob{nativeJobRecord: nativeJobRecord{
@@ -276,6 +296,12 @@ func (m *nativeJobs) start(owner, requestID, source string, seconds int) (native
 	if err := m.append(job.nativeJobRecord); err != nil {
 		m.broken = true
 		return nativeJob{}, err
+	}
+	// Evict only once the new job is admitted.
+	for _, id := range old[:evict] {
+		evicted := m.jobs[id]
+		evicted.result.artifacts, evicted.artifactsEvicted = nil, true
+		m.jobs[id] = evicted
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, time.Duration(seconds)*time.Second)
 	job.stop = cancel
@@ -318,6 +344,7 @@ func (m *nativeJobs) execute(ctx context.Context, job nativeJob, source string, 
 	}
 	job.stop = nil
 	job.result, job.finished = out, time.Now().UTC()
+	job.expires = job.finished.Add(m.resultTTL)
 	if job.Status != "succeeded" && job.Status != "failed" {
 		job.result.artifacts = nil
 	}

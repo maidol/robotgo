@@ -76,7 +76,14 @@ func (s *NativeService) Artifact(owner, id string, artifact, offset int) (map[st
 }
 
 func (j nativeJob) hasResult() bool {
-	return !j.finished.IsZero() && time.Since(j.finished) < 30*time.Minute
+	return !j.finished.IsZero() && time.Now().Before(j.expires)
+}
+
+func (r nativeExecution) artifactBytes() (n int) {
+	for _, a := range r.artifacts {
+		n += len(a.data)
+	}
+	return n
 }
 
 func jobView(j nativeJob) map[string]any {
@@ -85,6 +92,10 @@ func jobView(j nativeJob) map[string]any {
 	if j.hasResult() {
 		r := j.result
 		body["finished_at"], body["exit_code"] = j.finished, r.ExitCode
+		body["result_expires_at"] = j.expires
+		if j.artifactsEvicted {
+			body["artifacts_evicted"] = true
+		}
 		body["stdout"], body["stderr"] = r.Stdout, r.Stderr
 		body["stdout_truncated"], body["stderr_truncated"] = r.StdoutTruncated, r.StderrTruncated
 		body["artifacts_incomplete"] = r.artifactsIncomplete
