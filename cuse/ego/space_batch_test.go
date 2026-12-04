@@ -85,7 +85,7 @@ func TestSpaceBatchRouteReceipt(t *testing.T) {
 		{"unrecognized marker", []spaceAction{click}, `{"status":"ok","completed":1,"stop_reason":"other","reads":[]}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := spaceBatchStatus(map[string]string{"part_00": tc.receipt}, tc.actions)
+			got, _, err := spaceBatchStatus(map[string]string{"part_00": tc.receipt}, tc.actions)
 			if tc.want == "" {
 				if got != "" || !errors.Is(err, errBridgeRecord) {
 					t.Fatalf("want invalid receipt error, got status=%q err=%v", got, err)
@@ -271,7 +271,7 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
   assert.equal(result.status, 'ok', mode+' transport');
   const receipt = JSON.parse(Object.values(result.values).join(''));
   if (mode === 'before-dispatch') {
-    assert.deepEqual(receipt, {status:'denied',completed:0,step_state:'not_started',reads:[]}, mode);
+    assert.deepEqual(receipt, {status:'denied',completed:0,step_state:'not_started',reads:[],reason:'page_changed'}, mode);
     assert.deepEqual(dispatched, [], mode);
     assert.equal(clicks, 0, mode);
   } else if (mode === 'normal' || fill) {

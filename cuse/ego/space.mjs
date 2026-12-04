@@ -121,7 +121,8 @@ function operate({op, id, text, direction, url, observeClick}) {
     const elements = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id]')];
     return {title: document.title.slice(0,120), text: (document.body?.innerText ?? '').slice(0,1600),
       controls: elements.filter(el => el.type !== 'password' && el.getClientRects().length).slice(0,12).map(el =>
-        [el.id.slice(0,128), el.tagName, (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0,72)])};
+        [el.id.slice(0,128), el.tagName, (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0,72),
+          el.tagName === 'INPUT' || el.tagName === 'BUTTON' ? String(el.type).slice(0,16) : ''])};
   }
   if (op === 'scroll') {
     window.scrollBy(0, direction === 'up' ? -600 : 600);
@@ -190,13 +191,15 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
   let claimed = false;
   const reads = [];
   let completed = 0;
-  const receipt = (status, step_state, stop_reason) => ok(chunks(JSON.stringify({status, completed, step_state, stop_reason, reads})));
+  const receipt = (status, step_state, stop_reason, reason) =>
+    ok(chunks(JSON.stringify({status, completed, step_state, stop_reason, reason, reads})));
   for (const {action:op, element:id, text} of p.actions) {
     let sent = false;
-    const failure = () => sent && writes.has(op) ? receipt('outcome_unknown', 'unknown') :
-      receipt('denied', sent ? 'denied' : 'not_started');
+    // A reason is only attached to a denial; an unconfirmed write carries none.
+    const failure = reason => sent && writes.has(op) ? receipt('outcome_unknown', 'unknown') :
+      receipt('denied', sent ? 'denied' : 'not_started', undefined, reason);
     try {
-      if (!await isCurrent() || !await doc.same()) return failure();
+      if (!await isCurrent() || !await doc.same()) return failure('page_changed');
       await noStop(p.stopPath);
       if (writes.has(op) && !claimed) {
         try { await claimWrite(); } catch { return unknown; }
@@ -207,7 +210,7 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
       const reply = await callDocument(page, doc, {op,id,text,url,observeClick:op === 'click'});
       const value = reply?.result?.value;
       if (reply?.exceptionDetails) return failure();
-      if (value === 'denied') return receipt('denied', 'denied');
+      if (value === 'denied') return receipt('denied', 'denied', undefined, 'element_unavailable');
       if (op === 'click') {
         if (value?.status !== 'ok' || typeof value.url !== 'string') return failure();
         const tab = await currentTab();
@@ -225,7 +228,7 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
         completed++;
         continue;
       }
-      if (!await isCurrent() || !await doc.same()) return failure();
+      if (!await isCurrent() || !await doc.same()) return failure('page_changed');
       if (op === 'read') {
         if (value === null || typeof value !== 'object' || Array.isArray(value)) return failure();
         const observation = {step:completed+1,data:value};
@@ -235,7 +238,11 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
         if (Buffer.byteLength(JSON.stringify(reads)) > 4600) observation.data = null;
       } else if (value !== 'ok') return failure();
       completed++;
-    } catch { return failure(); }
+    } catch (err) {
+      // pinnedDocument's checks throw Error('document') when the bound document was replaced.
+      return failure(err instanceof Stopped ? 'stopped' : err instanceof SpaceFailure ? err.message :
+        err?.message === 'document' ? 'page_changed' : undefined);
+    }
   }
   return receipt('ok');
 }

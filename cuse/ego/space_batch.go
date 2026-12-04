@@ -99,12 +99,13 @@ func parseSpaceActions(raw string) ([]spaceAction, bool) {
 
 // "ok" on the bridge envelope means it delivered a complete receipt, not
 // that all actions succeeded. The receipt is accepted only for a batch call.
-func spaceBatchStatus(values map[string]string, actions []spaceAction) (string, error) {
+// The reason is set only for a denial that stop_reason does not explain.
+func spaceBatchStatus(values map[string]string, actions []spaceAction) (status, reason string, err error) {
 	var data strings.Builder
 	for i := range len(values) {
 		part, ok := values[fmt.Sprintf("part_%02d", i)]
 		if !ok || part == "" {
-			return "", errBridgeRecord
+			return "", "", errBridgeRecord
 		}
 		data.WriteString(part)
 	}
@@ -113,6 +114,7 @@ func spaceBatchStatus(values map[string]string, actions []spaceAction) (string, 
 		Completed  *int            `json:"completed"`
 		StepState  string          `json:"step_state"`
 		StopReason json.RawMessage `json:"stop_reason"`
+		Reason     json.RawMessage `json:"reason"`
 		Reads      []struct {
 			Step int             `json:"step"`
 			Data json.RawMessage `json:"data"`
@@ -121,10 +123,10 @@ func spaceBatchStatus(values map[string]string, actions []spaceAction) (string, 
 	d := json.NewDecoder(strings.NewReader(data.String()))
 	d.DisallowUnknownFields()
 	if d.Decode(&r) != nil || r.Completed == nil || *r.Completed < 0 || *r.Completed > len(actions) || r.Reads == nil {
-		return "", errBridgeRecord
+		return "", "", errBridgeRecord
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return "", errBridgeRecord
+		return "", "", errBridgeRecord
 	}
 	n := *r.Completed
 	switch {
@@ -132,14 +134,14 @@ func spaceBatchStatus(values map[string]string, actions []spaceAction) (string, 
 	case r.Status == "denied" && n < len(actions) && (r.StepState == "not_started" || r.StepState == "denied"):
 	case r.Status == "outcome_unknown" && n < len(actions) && r.StepState == "unknown" && actions[n].Action != "read":
 	default:
-		return "", errBridgeRecord
+		return "", "", errBridgeRecord
 	}
 	if len(r.StopReason) != 0 {
 		var reason string
 		if json.Unmarshal(r.StopReason, &reason) != nil || reason != "route_changed" ||
 			n == 0 || actions[n-1].Action != "click" ||
 			!(r.Status == "ok" || (r.Status == "denied" && r.StepState == "not_started")) {
-			return "", errBridgeRecord
+			return "", "", errBridgeRecord
 		}
 	}
 	next := 0
@@ -148,16 +150,27 @@ func spaceBatchStatus(values map[string]string, actions []spaceAction) (string, 
 			continue
 		}
 		if next == len(r.Reads) || r.Reads[next].Step != i+1 {
-			return "", errBridgeRecord
+			return "", "", errBridgeRecord
 		}
 		value := r.Reads[next].Data
 		if len(value) == 0 || (value[0] != '{' && !bytes.Equal(value, []byte("null"))) {
-			return "", errBridgeRecord
+			return "", "", errBridgeRecord
 		}
 		next++
 	}
 	if next != len(r.Reads) {
-		return "", errBridgeRecord
+		return "", "", errBridgeRecord
 	}
-	return r.Status, nil
+	if len(r.Reason) != 0 {
+		var code string
+		if json.Unmarshal(r.Reason, &code) != nil || !bridgeReason.MatchString(code) ||
+			r.Status != "denied" || len(r.StopReason) != 0 {
+			return "", "", errBridgeRecord
+		}
+		return r.Status, denialReason(code), nil
+	}
+	if r.Status == "denied" && len(r.StopReason) == 0 {
+		return r.Status, "browser_or_guard", nil
+	}
+	return r.Status, "", nil
 }

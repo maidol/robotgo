@@ -96,7 +96,7 @@ func Hint(status, reason string) string {
 	case "page_changed":
 		return "The page changed during the call; call ego_read again."
 	case "element_unavailable":
-		return "Call ego_read for current control IDs; only visible, enabled controls of a supported type work."
+		return "Call ego_read for current control IDs; only visible, enabled controls work: fill needs a textarea or a text/search input, click needs a button of type button."
 	case "browser_or_guard":
 		return "Unclassified browser failure; this does not by itself mean a guard blocked the call."
 	case "timeout":
@@ -489,7 +489,7 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		err = errBridgeRecord // Creation may already have happened; keep pending.
 	}
 	if r.Op == "batch" && err == nil && out.Status == "ok" {
-		out.Status, err = spaceBatchStatus(out.Values, actions)
+		out.Status, out.Reason, err = spaceBatchStatus(out.Values, actions)
 	}
 	if r.Op == "tabs" && err == nil && ctx.Err() == nil && spaceAbsent(out) {
 		s.temporaryReady = false
