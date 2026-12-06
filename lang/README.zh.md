@@ -769,6 +769,8 @@ header 中的 `${ROBOTGO_MCP_TOKEN}` 展开按 Claude Code 文档里的 `${VAR}`
 
 `denied` 结果带固定的 `reason`，有下一步可做时再带 `hint`。`tab_not_web`、`tab_unavailable`、`tab_occupied`、`element_unavailable`、`page_changed`、`space_absent` 表示前置条件不满足、没有派发任何动作；`stopped` 表示停止文件生效；`browser_or_guard` 是未归类的失败。`boot_changed` 表示保存 Space 之后 Windows 重启过。重置方法：停止服务，先核对未确认的写操作是否已经生效，把 `%APPDATA%\robotgo-mcp-ego-space` 里的 `space*.json`、`ego-write-pending`、`ego-temporary-write-pending`（存在的话）移到备份目录，保留 `native-jobs.jsonl`，再启动服务。
 
+`reason: "space_unavailable"` 表示 RobotGo 自己的状态检查拒绝了本次调用，没有碰任何页面。`creation_unconfirmed`、`audit_failed`、`state_write_failed` 这三种情况下，Ego 里可能已经建好了替换用的 Space；其他代码表示没有创建或替换任何 Space。结果带一个固定的 `detail`，说明是哪一项检查，例如 `{"detail":"primary_unconfirmed","reason":"space_unavailable","status":"denied"}`；同一个代码还会写进审计日志，例如 `{"ts":"2026-12-06T15:42:44Z","kind":"ego_action","fields":{"control":"primary_unconfirmed","duration_ms":3,"operation":"temporary_tabs","phase":"refused"}}`。这里的 `detail` 不是上文桥接返回的 `reason: space_absent`。代码含义：`space_absent`（Ego 里已经没有保存的 Space；先调 `ego_tabs`，它可以新建替换的 Space）；`verify_failed`（没能向 Ego 确认保存的 Space 是否还在，所以不替换；检查 Ego 是否在运行，再调 `ego_tabs`）；`state_missing`、`state_invalid`、`state_unreadable`（保存的身份文件缺失、格式异常或打不开）；`identity_incomplete`（保存的 Space 没有确认过的 ID）；`retire_refused`、`primary_unconfirmed`（保存的身份不足以确认，不能替换临时 Space）；`unresolved_state`（之前的创建或写标记还没处理）；`guard_blocked`（guard 或审计日志拒绝了这一步）；`creation_unconfirmed`（创建已开始但没能确认，不会重试）；`audit_failed`（创建后写审计失败）；`state_write_failed`（状态目录写不进去）；`other`。上文只有 `boot_changed` 有重置步骤；其他代码请先停下，检查 Ego 和审计日志，并把代码报告出来。
+
 被拒的 `ego_batch` 对导致停止的那一步给出同样的 `reason` 和 `hint`；`batch.completed` 是已经完成的步数。因 `stop_reason: "route_changed"` 停止的批次没有 `reason`。
 
 ## Authors

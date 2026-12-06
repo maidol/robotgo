@@ -62,36 +62,7 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 				cancel()
 			}
 			r := space.Call(ctx, req)
-			var data strings.Builder
-			for i := 0; i < 32; i++ {
-				part, ok := r.Values[fmt.Sprintf("part_%02d", i)]
-				if !ok {
-					break
-				}
-				data.WriteString(part)
-			}
-			body := map[string]any{"status": r.Status}
-			if r.SpaceMode != "" {
-				body["space_mode"] = r.SpaceMode
-			}
-			if r.Reason != "" {
-				body["reason"] = r.Reason
-			}
-			if hint := ego.Hint(r.Status, r.Reason); hint != "" {
-				body["hint"] = hint
-			}
-			if r.Values != nil {
-				if spec.op == "new_tab" {
-					body["tab"] = r.Values["tab"]
-				} else if spec.op == "batch" {
-					body["batch"] = json.RawMessage(data.String())
-				} else {
-					body["data"] = data.String()
-				}
-			}
-			if r.Values["truncated"] == "true" {
-				body["truncated"] = true
-			}
+			body := spaceBody(spec.op, r)
 			text, err := json.Marshal(body)
 			if err != nil {
 				return nil, err
@@ -103,4 +74,42 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 			return &mcp.CallToolResult{IsError: r.Status != "ok", StructuredContent: body, Content: content}, nil
 		})
 	}
+}
+
+// spaceBody builds the JSON object returned for one Ego Space call.
+func spaceBody(op string, r ego.SpaceResult) map[string]any {
+	var data strings.Builder
+	for i := 0; i < 32; i++ {
+		part, ok := r.Values[fmt.Sprintf("part_%02d", i)]
+		if !ok {
+			break
+		}
+		data.WriteString(part)
+	}
+	body := map[string]any{"status": r.Status}
+	if r.SpaceMode != "" {
+		body["space_mode"] = r.SpaceMode
+	}
+	if r.Reason != "" {
+		body["reason"] = r.Reason
+	}
+	if r.Detail != "" {
+		body["detail"] = r.Detail
+	}
+	if hint := ego.Hint(r.Status, r.Reason); hint != "" {
+		body["hint"] = hint
+	}
+	if r.Values != nil {
+		if op == "new_tab" {
+			body["tab"] = r.Values["tab"]
+		} else if op == "batch" {
+			body["batch"] = json.RawMessage(data.String())
+		} else {
+			body["data"] = data.String()
+		}
+	}
+	if r.Values["truncated"] == "true" {
+		body["truncated"] = true
+	}
+	return body
 }
