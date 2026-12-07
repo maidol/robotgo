@@ -128,11 +128,13 @@ func NewController(binding Binding, runner Runner, guard Guard, opts ControllerO
 func (c *Controller) Read(ctx context.Context) Result {
 	started := c.opts.Now()
 	return c.run(ctx, func(ctx context.Context, _ *os.Root) Result {
+		var runs stageRuns
+		defer runs.record(c.guard, "read") // after the call's own rows
 		c.last = observation{}
 		if c.record(started, "before_read", "read", "") != nil || !c.allowed(ctx) {
 			return denied("guard")
 		}
-		page, err := c.runner.Inspect(ctx, c.binding)
+		page, err := c.runner.Inspect(runs.next(ctx), c.binding)
 		if err != nil || ctx.Err() != nil || !c.matches(page) {
 			return denied("binding")
 		}
@@ -160,6 +162,8 @@ func (c *Controller) Read(ctx context.Context) Result {
 func (c *Controller) Write(ctx context.Context, req Request) Result {
 	started := c.opts.Now()
 	return c.run(ctx, func(ctx context.Context, root *os.Root) Result {
+		var runs stageRuns
+		defer func() { runs.record(c.guard, req.Operation) }() // after the call's own rows
 		if _, err := root.Lstat(pendingFile); !errors.Is(err, os.ErrNotExist) {
 			return denied("write_locked")
 		}
@@ -174,7 +178,7 @@ func (c *Controller) Write(ctx context.Context, req Request) Result {
 			(req.Operation == "click" && req.Text != "") || len(req.Text) > 256 || !utf8.ValidString(req.Text) {
 			return denied("control")
 		}
-		page, err := c.runner.Inspect(ctx, c.binding)
+		page, err := c.runner.Inspect(runs.next(ctx), c.binding)
 		if err != nil || !c.matchesWrite(page, obs.document, req.Control) {
 			return denied("binding")
 		}
@@ -191,10 +195,10 @@ func (c *Controller) Write(ctx context.Context, req Request) Result {
 		}
 		req.Observation = ""
 		page.Values = nil
-		if err := c.runner.Dispatch(ctx, page, control, req); err != nil || ctx.Err() != nil {
+		if err := c.runner.Dispatch(runs.next(ctx), page, control, req); err != nil || ctx.Err() != nil {
 			return c.unknown(started, req)
 		}
-		back, err := c.runner.Inspect(ctx, c.binding)
+		back, err := c.runner.Inspect(runs.next(ctx), c.binding)
 		if err != nil || ctx.Err() != nil || !c.matchesWrite(back, obs.document, req.Control) ||
 			c.record(started, "after_write", req.Operation, req.Control) != nil || ctx.Err() != nil || root.Remove(pendingFile) != nil {
 			return c.unknown(started, req)

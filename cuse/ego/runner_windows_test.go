@@ -87,6 +87,37 @@ func TestEgoRunnerTimeoutOrUncertainExit(t *testing.T) {
 	}
 }
 
+// A script's stage marks reach the run's sink, and the end of the run is named
+// from the error the runner returns. Real clocks: only shape is asserted.
+func TestEgoRunnerReportsStages(t *testing.T) {
+	for _, tc := range []struct {
+		mode, end string
+		marks     int
+		stuck     string
+	}{
+		{"stages", stageDone, 2, ""},
+		{"nonzero", stageExitError, 0, "no_marks"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			exe, args := bridgeChild(t, tc.mode)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			sink := &stageSink{}
+			sink.begin(time.Now())
+			runBridgeProcess(withStageSink(ctx, sink), exe, args, t.TempDir())
+			tr, ok := sink.trace(1)
+			if !ok || tr.End != tc.end || tr.Marks != tc.marks || tr.Stuck != tc.stuck {
+				t.Fatalf("ok=%v trace=%+v, want end=%s marks=%d stuck=%q", ok, tr, tc.end, tc.marks, tc.stuck)
+			}
+			for _, s := range tr.Segments {
+				if s.Ms < 0 {
+					t.Fatalf("negative segment %+v", s)
+				}
+			}
+		})
+	}
+}
+
 func exclusiveBridgeTestFile(path string, disposition uint32) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -126,6 +157,14 @@ func TestEgoBridgeChildProcess(t *testing.T) {
 		os.Exit(93)
 	}
 	switch args[3] {
+	case "stages":
+		now := time.Now().UnixMilli()
+		lines := fmt.Sprintf("claim %d\nreport %d\n", now, now+1)
+		if err := os.WriteFile(stageFile, []byte(lines), 0600); err != nil {
+			os.Exit(96)
+		}
+		fmt.Fprintln(os.Stderr, testBridgeRecord)
+		os.Exit(0)
 	case "timeout":
 		_, err := exclusiveBridgeTestFile("alive", windows.CREATE_NEW)
 		if err != nil {

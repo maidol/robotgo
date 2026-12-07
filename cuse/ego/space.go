@@ -220,6 +220,14 @@ func openDedicatedSpace(ctx context.Context, dir, boot string, guard Guard, run 
 	return s, nil
 }
 
+// runTraced runs the bridge with a stage sink in ctx and returns the sink. It
+// writes nothing: the caller audits the sink once its own result is decided.
+func (s *DedicatedSpace) runTraced(ctx context.Context, p spacePacket) (SpaceResult, error, *stageSink) {
+	sink := &stageSink{}
+	out, err := s.run(withStageSink(ctx, sink), p)
+	return out, err, sink
+}
+
 // initialize creates or verifies the Space while the caller holds the state lease.
 func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporary, create, retire bool) error {
 	identity, next, pending, audit := identityFile, "space-next.json", pendingFile, "create_space"
@@ -276,7 +284,8 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporar
 			return spaceDetail("guard_blocked")
 		}
 		started := time.Now()
-		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing, ExcludedSpaceID: excluded, RetiredSpaceID: old.ID, ExcludedNonce: excludedNonce, RetiredNonce: old.Nonce})
+		reply, err, sink := s.runTraced(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "create"}, spaceIdentity: existing, ExcludedSpaceID: excluded, RetiredSpaceID: old.ID, ExcludedNonce: excludedNonce, RetiredNonce: old.Nonce})
+		recordStages(s.guard, "create", 1, sink)
 		id, parseErr := strconv.ParseUint(reply.Values["space_id"], 10, 64)
 		if err != nil || ctx.Err() != nil || reply.Status != "ok" || parseErr != nil || id == 0 || id > maxSpaceID {
 			_ = s.guard.Record("outcome_unknown", audit, "", time.Since(started))
@@ -304,7 +313,8 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporar
 		if !s.allowed(ctx) {
 			return spaceDetail("guard_blocked")
 		}
-		reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "verify"}, spaceIdentity: existing})
+		reply, err, sink := s.runTraced(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "verify"}, spaceIdentity: existing})
+		recordStages(s.guard, "verify", 1, sink)
 		if err != nil || ctx.Err() != nil || reply.Status != "ok" {
 			return spaceDetail("verify_failed")
 		}
@@ -333,7 +343,8 @@ func (s *DedicatedSpace) recoverTemporary(ctx context.Context, root *os.Root, in
 		return spaceLookupFailure("guard")
 	}
 	started := time.Now()
-	reply, err := s.run(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "recover"}, spaceIdentity: intent, ExcludedSpaceID: primary.ID})
+	reply, err, sink := s.runTraced(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "recover"}, spaceIdentity: intent, ExcludedSpaceID: primary.ID})
+	recordStages(s.guard, "recover", 1, sink)
 	if err != nil || ctx.Err() != nil || reply.Status != "ok" {
 		return spaceLookupFailure("recovery_unconfirmed")
 	}
@@ -452,6 +463,15 @@ func (s *DedicatedSpace) Call(parent context.Context, r SpaceRequest) SpaceResul
 		return deny("busy")
 	}
 	defer s.mu.Unlock()
+	// The timing rows of this call's bridge runs are written last: after every
+	// other row of the call and before the next call can write any.
+	var sinks [2]*stageSink
+	var stageOp string
+	defer func() {
+		for i, sink := range sinks {
+			recordStages(s.guard, stageOp, i+1, sink)
+		}
+	}()
 	root, done, err := s.lock()
 	if err != nil {
 		return deny("busy_or_unavailable")
@@ -496,6 +516,7 @@ func (s *DedicatedSpace) Call(parent context.Context, r SpaceRequest) SpaceResul
 	if tempExists {
 		pending, audit = temporaryPendingFile, "temporary_"+r.Op
 	}
+	stageOp = audit
 	before, after := "before_read", "after_read"
 	if write {
 		before, after = "before_write", "after_write"
@@ -559,7 +580,8 @@ func (s *DedicatedSpace) Call(parent context.Context, r SpaceRequest) SpaceResul
 			return deny("guard")
 		}
 	}
-	out, err := s.run(octx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity, Actions: actions})
+	out, err, sink := s.runTraced(octx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity, Actions: actions})
+	sinks[0] = sink
 	if r.Op == "new_tab" && err == nil && out.Status == "ok" && (len(out.Values) != 1 || !spaceTabLabel.MatchString(out.Values["tab"])) {
 		err = errBridgeRecord // Creation may already have happened; keep pending.
 	}
@@ -587,7 +609,7 @@ func (s *DedicatedSpace) Call(parent context.Context, r SpaceRequest) SpaceResul
 		var ocancel2 context.CancelFunc
 		octx, ocancel2 = context.WithTimeout(parent, s.limits.of(r.Op))
 		defer ocancel2()
-		out, err = s.run(octx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity})
+		out, err, sinks[1] = s.runTraced(octx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity})
 		if err == nil && spaceAbsent(out) {
 			return deny("temporary_space_absent")
 		}

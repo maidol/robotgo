@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -89,6 +90,7 @@ func runFixedBridge(ctx context.Context, exe, parent string, stage func(string) 
 }
 
 func runFixedBridgeWithOutput(ctx context.Context, exe, parent string, batchWrite bool, stage func(string) error, output func(string, bridgeRecord) error) (record bridgeRecord, err error) {
+	stageSinkFrom(ctx).begin(time.Now())
 	dir, err := newPrivateBridgeDir(parent)
 	if err != nil {
 		return bridgeRecord{}, err
