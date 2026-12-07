@@ -60,10 +60,14 @@ func (g egoActionGuard) Record(phase, operation, control string, elapsed time.Du
 // RecordStages audits how long each stage of one bridge run took. The stage
 // names and numbers come from ego's fixed vocabulary, never from the page.
 func (g egoActionGuard) RecordStages(operation string, t ego.StageTrace) error {
-	return g.guard.Record("ego_action", map[string]any{
+	fields := map[string]any{
 		"phase": "stages", "operation": operation, "control": "", "duration_ms": t.Total.Milliseconds(),
 		"run": t.Run, "end": t.End, "marks": t.Marks, "stuck": t.Stuck, "stages": t.Stages(),
-	})
+	}
+	if t.LateMarks > 0 { // absent means 0, so rows without late marks are unchanged
+		fields["late_marks"] = t.LateMarks
+	}
+	return g.guard.Record("ego_action", fields)
 }
 
 func checkEgoTransport(cfg config) error {

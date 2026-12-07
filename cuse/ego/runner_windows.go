@@ -41,6 +41,12 @@ func runBridgeProcess(ctx context.Context, exe string, args []string, dir string
 
 	cmd := exec.CommandContext(childCtx, exe, args...)
 	cmd.Dir = dir
+	// Same kill as the default; the moment is kept so the script's own error
+	// path, which writes stage marks after the kill, is not read as progress.
+	cmd.Cancel = func() error {
+		stageSinkFrom(ctx).killed(time.Now())
+		return cmd.Process.Kill()
+	}
 	cmd.Env = []string{"TEMP=" + dir, "TMP=" + dir}
 	for _, key := range []string{"SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA"} {
 		if value, ok := os.LookupEnv(key); ok {

@@ -61,5 +61,40 @@ func TestEgoActionGuardRecordStagesWholeLine(t *testing.T) {
 	}
 }
 
+// late_marks appears only when marks were dropped, so a row without any is the
+// same as before and no field means 0.
+func TestEgoActionGuardRecordStagesLateMarksOnlyWhenPositive(t *testing.T) {
+	for _, late := range []int{0, 1} {
+		var audit bytes.Buffer
+		g, err := guard.New(guard.Config{Token: strings.Repeat("t", guard.MinTokenLen), StopFile: "unused", Audit: &audit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		trace := ego.StageTrace{
+			Run: 1, End: "timeout", Total: 20_697 * time.Millisecond, Marks: 6, LateMarks: late, Stuck: "pin_document",
+			Segments: []ego.StageSegment{{Name: "prepare", Ms: 101}, {Name: "pin_document", Ms: 17032}},
+		}
+		if err := (egoActionGuard{guard: g}).RecordStages("temporary_read", trace); err != nil {
+			t.Fatal(err)
+		}
+		var row map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(audit.Bytes()), &row); err != nil {
+			t.Fatal(err)
+		}
+		delete(row, "ts")
+		fields := map[string]any{
+			"phase": "stages", "operation": "temporary_read", "control": "", "duration_ms": float64(20697),
+			"run": float64(1), "end": "timeout", "marks": float64(6), "stuck": "pin_document",
+			"stages": "prepare=101,pin_document=17032",
+		}
+		if late > 0 {
+			fields["late_marks"] = float64(late)
+		}
+		if want := (map[string]any{"kind": "ego_action", "fields": fields}); !reflect.DeepEqual(row, want) {
+			t.Fatalf("late %d:\ngot  %v\nwant %v", late, row, want)
+		}
+	}
+}
+
 // egoActionGuard is the Guard that ego audits through; it must also take timing.
 var _ ego.StageGuard = egoActionGuard{}

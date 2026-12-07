@@ -94,6 +94,7 @@ type StageTrace struct {
 	End       string
 	Total     time.Duration
 	Marks     int    // valid marks received; 0 means the script reported none
+	LateMarks int    // received marks written after a timeout or cancellation killed the process; not in Segments or Stuck
 	Stuck     string // the stage in progress when the run did not finish; "no_marks" if none was reported
 	Segments  []StageSegment
 	Truncated bool // more than maxStageSegments stages
@@ -171,11 +172,31 @@ func stageEnd(err error) string {
 	}
 }
 
+// cutLateMarks drops the marks a script wrote after a timeout or cancellation
+// killed it: its error path still runs once the connection breaks, and those
+// marks name where it was cleaning up, not where it was when time ran out.
+// A mark in the same millisecond as the kill counts as before it. Once one
+// mark is late every later one is dropped, even if a clock stepped back. Any
+// other end, or no recorded kill, leaves the marks alone.
+func cutLateMarks(end string, killAt time.Time, marks []stageMark) (kept []stageMark, late int) {
+	if (end != stageTimeout && end != stageCanceled) || killAt.IsZero() {
+		return marks, 0
+	}
+	kill := killAt.UnixMilli()
+	for i, m := range marks {
+		if m.At > kill {
+			return marks[:i], len(marks) - i
+		}
+	}
+	return marks, 0
+}
+
 // stageSink collects the times of one bridge run. A nil sink ignores
 // everything, so callers that did not ask for timing pay nothing.
 type stageSink struct {
 	mu                           sync.Mutex
 	prepareAt, spawnAt, finishAt time.Time
+	killAt                       time.Time
 	end                          string
 	marks                        []stageMark
 	finished                     bool
@@ -203,6 +224,18 @@ func (s *stageSink) spawned(t time.Time) {
 	}
 }
 
+// killed records when the process was told to stop; only the first call counts.
+func (s *stageSink) killed(t time.Time) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.killAt.IsZero() {
+		s.killAt = t
+	}
+}
+
 // finish records the end of the run; only the first call counts.
 func (s *stageSink) finish(t time.Time, end string, marks []stageMark) {
 	if s == nil {
@@ -226,7 +259,10 @@ func (s *stageSink) trace(run int) (StageTrace, bool) {
 	if !s.finished {
 		return StageTrace{}, false
 	}
-	return buildStageTrace(run, s.end, s.prepareAt, s.spawnAt, s.finishAt, s.marks), true
+	kept, late := cutLateMarks(s.end, s.killAt, s.marks)
+	t := buildStageTrace(run, s.end, s.prepareAt, s.spawnAt, s.finishAt, kept)
+	t.Marks, t.LateMarks = len(s.marks), late
+	return t, true
 }
 
 type stageSinkKey struct{}

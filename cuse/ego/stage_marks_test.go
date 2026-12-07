@@ -65,10 +65,17 @@ func TestReadmesExplainEveryStage(t *testing.T) {
 				t.Errorf("%s does not explain stage %q", file, name)
 			}
 		}
-		for _, want := range []string{"stages.log", "2 KiB", "16 KiB", `"phase":"stages"`} {
+		for _, want := range []string{"stages.log", "2 KiB", "16 KiB", `"phase":"stages"`, "late_marks"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s does not mention %q", file, want)
 			}
+		}
+		sentence := "Marks the script writes after a timeout or cancellation has killed the Ego CLI are not counted in `stuck` or `stages`; `marks` still counts every valid mark received, and `late_marks` is how many were dropped for that reason (no `late_marks` field means 0)."
+		if strings.HasSuffix(file, ".zh.md") {
+			sentence = "超时或取消杀掉 Ego CLI 之后脚本补写的标记不计入 `stuck` 和 `stages`，`marks` 仍按收到的合法标记数计，`late_marks` 是因此被丢掉的条数（没有 `late_marks` 字段就表示 0）"
+		}
+		if !strings.Contains(text, sentence) {
+			t.Errorf("%s lacks the late-mark sentence", file)
 		}
 	}
 }
