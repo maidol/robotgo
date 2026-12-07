@@ -184,10 +184,25 @@ type DedicatedSpace struct {
 	temporaryReady bool
 	guard          Guard
 	run            spaceRunner
+	limits         spaceLimits
+}
+
+// spaceLimits are the deadlines of one Call: setup covers creating or
+// recovering the Space, call and navigation cover the operation itself.
+type spaceLimits struct{ call, setup, navigation time.Duration }
+
+// of returns the operation limit; only calls that wait for a page to load get
+// the navigation limit.
+func (l spaceLimits) of(op string) time.Duration {
+	if op == "open" || op == "navigate" {
+		return l.navigation
+	}
+	return l.call
 }
 
 func newDedicatedSpace(dir, boot string, guard Guard, run spaceRunner) *DedicatedSpace {
-	return &DedicatedSpace{dir: dir, boot: boot, guard: guard, run: run}
+	return &DedicatedSpace{dir: dir, boot: boot, guard: guard, run: run,
+		limits: spaceLimits{call: callTimeout, setup: spaceSetupTimeout, navigation: navigationTimeout}}
 }
 
 func openDedicatedSpace(ctx context.Context, dir, boot string, guard Guard, run spaceRunner) (*DedicatedSpace, error) {
@@ -197,7 +212,7 @@ func openDedicatedSpace(ctx context.Context, dir, boot string, guard Guard, run 
 		return nil, err
 	}
 	defer done()
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.limits.setup)
 	defer cancel()
 	if err := s.initialize(ctx, root, false, true, false); err != nil {
 		return nil, err
@@ -404,7 +419,16 @@ func (s *DedicatedSpace) allowed(ctx context.Context) bool {
 	return err == nil && !stopped && ctx.Err() == nil
 }
 
-func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
+// Call runs one request. Its time is split into segments, each with its own
+// deadline derived from the caller's parent context:
+//   - sctx (setup limit): everything up to and including the Space
+//     creation/recovery/verification and the guard check after it;
+//   - octx (operation limit): the bridge run and every judgment after it.
+//
+// Judgments after the run must use octx: a navigation that finishes after the
+// setup limit is still on time. A tabs call that finds its Space gone after the
+// run gets a fresh setup segment and a fresh operation segment.
+func (s *DedicatedSpace) Call(parent context.Context, r SpaceRequest) SpaceResult {
 	deny := func(reason string) SpaceResult { return SpaceResult{Status: "denied", Reason: reason} }
 	var actions []spaceAction
 	var write bool
@@ -433,8 +457,8 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		return deny("busy_or_unavailable")
 	}
 	defer done()
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
+	sctx, scancel := context.WithTimeout(parent, s.limits.setup)
+	defer scancel()
 	start := time.Now()
 	// refuse reports space_unavailable with the fixed detail of the check that
 	// refused, and audits it. A failed audit write never changes the result.
@@ -479,7 +503,7 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 			return deny("write_locked")
 		}
 	}
-	if !s.allowed(ctx) || s.guard.Record(before, audit, "", time.Since(start)) != nil || !s.allowed(ctx) {
+	if !s.allowed(sctx) || s.guard.Record(before, audit, "", time.Since(start)) != nil || !s.allowed(sctx) {
 		return deny("guard")
 	}
 	// replaced is set only when this call created a replacement Space; a
@@ -491,12 +515,12 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 			if r.Op != "tabs" {
 				return deny("space_select_required")
 			}
-			err = s.recoverTemporary(ctx, root, saved)
+			err = s.recoverTemporary(sctx, root, saved)
 			recovered = err == nil
 		} else {
-			err = s.initialize(ctx, root, tempExists, !tempExists, false)
+			err = s.initialize(sctx, root, tempExists, !tempExists, false)
 			if errors.Is(err, errSpaceAbsent) && r.Op == "tabs" {
-				err = s.initialize(ctx, root, true, !tempExists, tempExists)
+				err = s.initialize(sctx, root, true, !tempExists, tempExists)
 				recovered = err == nil
 				replaced = recovered
 			}
@@ -514,10 +538,13 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 			}
 			return refuse(detailOf(err), audit)
 		}
-		if !s.allowed(ctx) {
+		if !s.allowed(sctx) {
 			return deny("guard")
 		}
 	}
+	scancel() // the setup segment is over; nothing below may use sctx
+	octx, ocancel := context.WithTimeout(parent, s.limits.of(r.Op))
+	defer ocancel()
 	marker := "dedicated-space\n"
 	if write {
 		if r.Op == "batch" {
@@ -526,31 +553,41 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		if err := writeSpaceFile(root, pending, []byte(marker)); err != nil {
 			return deny("write_locked")
 		}
-		if !s.allowed(ctx) {
+		// Operation segment: the pending marker is part of the operation.
+		if !s.allowed(octx) {
 			_ = root.Remove(pending)
 			return deny("guard")
 		}
 	}
-	out, err := s.run(ctx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity, Actions: actions})
+	out, err := s.run(octx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity, Actions: actions})
 	if r.Op == "new_tab" && err == nil && out.Status == "ok" && (len(out.Values) != 1 || !spaceTabLabel.MatchString(out.Values["tab"])) {
 		err = errBridgeRecord // Creation may already have happened; keep pending.
 	}
 	if r.Op == "batch" && err == nil && out.Status == "ok" {
 		out.Status, out.Reason, err = spaceBatchStatus(out.Values, actions)
 	}
-	if r.Op == "tabs" && err == nil && ctx.Err() == nil && spaceAbsent(out) {
+	if r.Op == "tabs" && err == nil && octx.Err() == nil && spaceAbsent(out) {
 		s.temporaryReady = false
 		if recovered {
 			return deny("temporary_space_absent")
 		}
-		if ierr := s.initialize(ctx, root, true, !s.temporary, s.temporary); ierr != nil {
+		// A fresh setup segment for the rebuild and a fresh operation segment
+		// for the second run; every judgment below uses the second one.
+		sctx2, scancel2 := context.WithTimeout(parent, s.limits.setup)
+		ierr := s.initialize(sctx2, root, true, !s.temporary, s.temporary)
+		permitted := ierr == nil && s.allowed(sctx2)
+		scancel2()
+		if ierr != nil {
 			return refuse(detailOf(ierr), audit)
 		}
 		replaced = true
-		if !s.allowed(ctx) {
+		if !permitted {
 			return deny("guard")
 		}
-		out, err = s.run(ctx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity})
+		var ocancel2 context.CancelFunc
+		octx, ocancel2 = context.WithTimeout(parent, s.limits.of(r.Op))
+		defer ocancel2()
+		out, err = s.run(octx, spacePacket{SpaceRequest: r, spaceIdentity: s.identity})
 		if err == nil && spaceAbsent(out) {
 			return deny("temporary_space_absent")
 		}
@@ -564,15 +601,15 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 	if s.temporary {
 		mode = "temporary"
 	}
-	if write && r.Op == "batch" && err == errBatchRevoked && ctx.Err() == context.DeadlineExceeded {
+	if write && r.Op == "batch" && err == errBatchRevoked && octx.Err() == context.DeadlineExceeded {
 		// The state lease still excludes other instances. Only retire our own marker.
 		if b, readErr := root.ReadFile(pending); readErr == nil && string(b) == marker &&
 			s.guard.Record("timeout_before_write", audit, "", time.Since(start)) == nil && root.Remove(pending) == nil {
 			return SpaceResult{Status: "denied", Reason: "timeout_before_write", SpaceMode: mode}
 		}
 	}
-	if err == nil && ctx.Err() == nil && (out.Status == "ok" || out.Status == "denied") &&
-		s.guard.Record(after, audit, "", time.Since(start)) == nil && ctx.Err() == nil {
+	if err == nil && octx.Err() == nil && (out.Status == "ok" || out.Status == "denied") &&
+		s.guard.Record(after, audit, "", time.Since(start)) == nil && octx.Err() == nil {
 		if !write || root.Remove(pending) == nil {
 			if s.temporary && r.Op == "tabs" {
 				s.temporaryReady = out.Status == "ok"
@@ -582,8 +619,8 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		}
 	}
 	if !write {
-		// The deadline is this call's: callTimeout or the caller's earlier one.
-		if ctx.Err() != context.DeadlineExceeded {
+		// The deadline is this operation's: its limit or the caller's earlier one.
+		if octx.Err() != context.DeadlineExceeded {
 			return deny("browser_or_guard")
 		}
 		reason := "timeout"
@@ -594,7 +631,7 @@ func (s *DedicatedSpace) Call(ctx context.Context, r SpaceRequest) SpaceResult {
 		return SpaceResult{Status: "denied", Reason: reason, SpaceMode: mode}
 	}
 	auditErr := s.guard.Record("outcome_unknown", audit, "", time.Since(start))
-	if r.Op == "batch" && err == nil && ctx.Err() == nil && auditErr == nil && out.Status == "outcome_unknown" {
+	if r.Op == "batch" && err == nil && octx.Err() == nil && auditErr == nil && out.Status == "outcome_unknown" {
 		out.SpaceMode = mode
 		return out
 	}

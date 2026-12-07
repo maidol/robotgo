@@ -336,7 +336,7 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
       if (!await isCurrent()) return refuse('page_changed');
       await noStop(p.stopPath);
       actionStarted = true;
-      await page.goto(p.url, {timeout:10000});
+      await page.goto(p.url, {timeout:40000});
       const after = await currentTab();
       return after && webURL(after.url) ? ok() : unknown;
     }

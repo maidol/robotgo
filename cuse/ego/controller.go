@@ -29,8 +29,14 @@ import (
 
 const (
 	callTimeout = 20 * time.Second
-	pendingFile = "ego-write-pending"
-	leaseFile   = "ego-browser.lock"
+	// spaceSetupTimeout bounds creating, recovering or verifying a Space. It is
+	// a separate segment so a cold Ego start does not eat the operation's time.
+	spaceSetupTimeout = 30 * time.Second
+	// navigationTimeout bounds open and navigate, which wait for a page to load.
+	// The bridge's page.goto timeout (space.mjs) must stay 10s below it.
+	navigationTimeout = 50 * time.Second
+	pendingFile       = "ego-write-pending"
+	leaseFile         = "ego-browser.lock"
 )
 
 type Binding struct {

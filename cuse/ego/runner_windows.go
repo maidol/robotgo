@@ -28,7 +28,9 @@ func runBridgeProcess(ctx context.Context, exe string, args []string, dir string
 	if !filepath.IsAbs(exe) || !filepath.IsAbs(dir) {
 		return bridgeRecord{}, errBridgeExit
 	}
-	ctx, deadline := context.WithTimeout(ctx, callTimeout)
+	// Hard ceiling for the subprocess; the caller's context carries the real
+	// limit (call, setup or navigation) and ends the process earlier.
+	ctx, deadline := context.WithTimeout(ctx, navigationTimeout)
 	defer deadline()
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
