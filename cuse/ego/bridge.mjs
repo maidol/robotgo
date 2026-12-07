@@ -1,7 +1,19 @@
 // Copyright (c) 2016-2026 AtomAI, All rights reserved.
 // Licensed under the Apache License, Version 2.0.
+import { appendFileSync } from 'node:fs';
 import { lstat, open, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
+
+// Stage marks name what is about to start and go to a file: a killed Ego CLI
+// loses everything written to its output, but not lines already appended.
+// Timing never changes a result, so a failed or surplus mark is dropped.
+const stageLog = new URL('stages.log', import.meta.url);
+let marked = 0;
+function mark(name) {
+  if (marked >= 48) return;
+  marked++;
+  try { appendFileSync(stageLog, name + ' ' + Date.now() + '\n'); } catch {}
+}
 
 const request = new URL('request.json', import.meta.url);
 const inflight = new URL('inflight.json', import.meta.url);
@@ -51,16 +63,22 @@ async function inspect(p) {
   const controls = Object.entries(p.controls);
   if (controls.length > 32 || controls.some(([name, control]) => !identifier(name) || !control ||
       Object.keys(control).sort().join(',') !== 'id,read' || !identifier(control.id) || typeof control.read !== 'boolean')) throw new Error('controls');
+  mark('check_owner');
   await requireOwner(p);
+  mark('find_space');
   const task = await taskSpace(p.spaceId);
+  mark('check_tab');
   const page = await boundPage(task, p);
+  mark('pin_document');
   const documentId = await identifyDocument(page, p.url);
   const objectId = await pinDocument(page);
   await requireDocument(page, { ...p, documentId });
+  mark('action');
   const reply = await page.cdp('Runtime.callFunctionOn', {
     objectId, functionDeclaration: readDocument.toString(),
     arguments: [{ value: { url: p.url, controls: p.controls } }], returnByValue: true,
   });
+  mark('verify');
   await requireOwner(p);
   await requireDocument(await boundPage(task, p), { ...p, documentId });
   const raw = reply?.result?.value;
@@ -168,10 +186,15 @@ async function write(p) {
       typeof p.text !== 'string' || Buffer.byteLength(p.text, 'utf8') > 256 || (p.op === 'click' && p.text !== '')) {
     throw new Error('request');
   }
+  mark('check_stop');
   await requireNoStop(p.stopPath);
+  mark('check_owner');
   await requireOwner(p);
+  mark('find_space');
   const task = await taskSpace(p.spaceId);
+  mark('check_tab');
   const page = await boundPage(task, p);
+  mark('pin_document');
   await requireDocument(page, p);
   const objectId = await pinDocument(page);
   await requireOwner(p);
@@ -180,6 +203,7 @@ async function write(p) {
   await requireNoStop(p.stopPath);
 
   // Beyond this boundary an exception is not proof of non-execution.
+  mark('action');
   try {
     const reply = await current.cdp('Runtime.callFunctionOn', {
       objectId,
@@ -189,6 +213,7 @@ async function write(p) {
     });
     if (!reply?.exceptionDetails && reply?.result?.value === 'denied') return 'denied';
     if (!reply?.exceptionDetails && reply?.result?.value === 'ok') {
+      mark('verify');
       await requireOwner(p);
       await requireDocument(await boundPage(task, p), p);
       return 'ok';
@@ -203,13 +228,14 @@ let claimed = false;
 let result = { status: 'denied' };
 try {
   // One freshly created directory per invocation; there is never a restage.
+  mark('claim');
   await rename(request, inflight);
   claimed = true;
   const p = await load();
   if (!p || Object.getPrototypeOf(p) !== Object.prototype) throw new Error('request');
   if (p.mode === 'dedicated') {
     const {runSpace} = await import('./space.mjs');
-    result = await runSpace(p, requireNoStop);
+    result = await runSpace(p, requireNoStop, undefined, mark);
   } else {
     validBinding(p);
     if (p.op === 'read') result = { status: 'ok', ...await inspect(p) };
@@ -220,4 +246,5 @@ try {
 } finally {
   if (claimed) await unlink(inflight);
 }
+mark('report');
 console.log('EGO_BRIDGE_RECORD=' + JSON.stringify(result));

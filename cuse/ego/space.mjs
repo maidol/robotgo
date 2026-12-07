@@ -189,7 +189,7 @@ async function claimBatchWrite() {
   await rename(new URL('write.ready', import.meta.url), new URL('write.claimed', import.meta.url));
 }
 
-async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimWrite) {
+async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimWrite, mark) {
   let claimed = false;
   const reads = [];
   let completed = 0;
@@ -201,6 +201,7 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
     const failure = reason => sent && writes.has(op) ? receipt('outcome_unknown', 'unknown') :
       receipt('denied', sent ? 'denied' : 'not_started', undefined, reason);
     try {
+      mark('check_tab');
       if (!await isCurrent() || !await doc.same()) return failure('page_changed');
       await noStop(p.stopPath);
       if (writes.has(op) && !claimed) {
@@ -209,12 +210,14 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
         await noStop(p.stopPath);
       }
       sent = true;
+      mark('action');
       const reply = await callDocument(page, doc, {op,id,text,url,observeClick:op === 'click'});
       const value = reply?.result?.value;
       if (reply?.exceptionDetails) return failure();
       if (value === 'denied') return receipt('denied', 'denied', undefined, 'element_unavailable');
       if (op === 'click') {
         if (value?.status !== 'ok' || typeof value.url !== 'string') return failure();
+        mark('verify');
         const tab = await currentTab();
         if (!tab || await doc.frameURL() !== value.url) return failure();
         if (value.url !== url) {
@@ -230,6 +233,7 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
         completed++;
         continue;
       }
+      mark('verify');
       if (!await isCurrent() || !await doc.same()) return failure('page_changed');
       if (op === 'read') {
         if (value === null || typeof value !== 'object' || Array.isArray(value)) return failure();
@@ -249,17 +253,20 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
   return receipt('ok');
 }
 
-export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
+// mark names the stage about to start; the caller decides where it is recorded.
+export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark = () => {}) {
   const noStop = async path => { try { await checkStop(path); } catch { throw new Stopped(); } };
   if (p.op === 'batch' && !validBatch(p.actions)) return denied;
   if (!/^[a-f0-9]{32}$/.test(p.nonce) || typeof p.stopPath !== 'string') return denied;
   const title = 'RobotGo dedicated ' + p.nonce;
   const inspect = p.op === 'verify' || p.op === 'tabs' || p.op === 'recover';
   const fail = reason => inspect ? ok({space_failure:reason}) : denied;
+  mark('check_stop');
   try { await noStop(p.stopPath); } catch { return inspect ? fail('guard') : p.op === 'create' ? denied : refuse('stopped'); }
   if (p.op === 'create') {
     try {
       // Even a same-named Space is never adopted on creation.
+      mark('find_space');
       const spaces = await spaceRegistry();
       if (spaces.some(s => ['name','title','label'].some(k => s[k] === title))) return denied;
       const existingIDs = new Set(spaces.map(s => s.id));
@@ -271,10 +278,12 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
       if (existingIDs.has(goneID) && !(/^[a-f0-9]{32}$/.test(goneNonce) &&
           occupied(spaces, goneID, 'RobotGo dedicated ' + goneNonce))) return denied;
       await noStop(p.stopPath);
+      mark('create_space');
       const created = await taskSpace(title);
       // An ID absent before creation may be the retired or original one: Ego
       // renumbers after it restarts. The title and ownership are checked next.
       if (!Number.isSafeInteger(created.spaceId) || created.spaceId < 1 || existingIDs.has(created.spaceId)) return unknown;
+      mark('verify');
       await requireSpace(created.spaceId, title);
       return ok({space_id:String(created.spaceId)});
     } catch { return unknown; }
@@ -282,6 +291,7 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
   if (p.op === 'recover') {
     if (p.spaceId !== 0) return denied;
     try {
+      mark('find_space');
       const hits = (await spaceRegistry()).filter(s => ['name','title','label'].some(k => s[k] === title));
       if (hits.length === 0) return fail('recovery_unconfirmed');
       const {id} = hits[0];
@@ -290,6 +300,7 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
       const task = await findSpace(id, title);
       if (task === null) return fail('recovery_unconfirmed');
       try {
+        mark('list_tabs');
         if (!Array.isArray(await task.tabs())) return fail('tabs_unavailable');
       } catch { return fail('tabs_unavailable'); }
       return ok({space_id:String(id)});
@@ -298,24 +309,29 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
   if (!Number.isSafeInteger(p.spaceId) || p.spaceId < 1) return denied;
   let actionStarted = false;
   try {
+    mark('find_space');
     const task = await findSpace(p.spaceId, title);
     if (task === null) return inspect ? ok({space_absent:'true'}) : refuse('space_absent');
     if (p.op === 'verify') return ok();
     if (p.op === 'tabs') {
       try {
+        mark('list_tabs');
         const tabs = await task.tabs();
         return ok(chunks(tabs.slice(0,16).map(t =>
           JSON.stringify({tab:String(t.label ?? '').slice(0,128),url:tabDisplayURL(t.url)})).join('\n')));
       } catch { return fail('tabs_unavailable'); }
     }
+    mark('list_tabs');
     const tabs = await task.tabs();
     if (p.op === 'new_tab') {
       if (typeof task.newPage !== 'function') return denied;
       const labels = new Set(tabs.map(t => t.label)), targets = new Set(tabs.map(t => t.targetId));
       await noStop(p.stopPath);
       actionStarted = true;
+      mark('action');
       const {label, targetId, spaceId} = await task.newPage();
       if (spaceId !== p.spaceId || !tabLabel(label) || !targetId || labels.has(label) || targets.has(targetId)) return unknown;
+      mark('verify');
       const fresh = managedTab(await (await requireSpace(p.spaceId,title)).tabs(), label, p.spaceId);
       return fresh?.targetId === targetId ? ok({tab:label}) : unknown;
     }
@@ -333,16 +349,21 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
       // must never replace its web page or try to allocate a new label.
       if (p.op === 'open' && tab.url !== 'chrome://newtab/') return refuse('tab_occupied');
       if (!webURL(p.url)) return denied;
+      mark('check_tab');
       if (!await isCurrent()) return refuse('page_changed');
       await noStop(p.stopPath);
       actionStarted = true;
+      mark('action');
       await page.goto(p.url, {timeout:40000});
+      mark('verify');
       const after = await currentTab();
       return after && webURL(after.url) ? ok() : unknown;
     }
     if (!webURL(tab.url)) return refuse('tab_not_web');
     if (p.op === 'screenshot') {
+      mark('action');
       const shot = await page.cdp('Page.captureScreenshot', {format:'jpeg',quality:65,captureBeyondViewport:false});
+      mark('verify');
       if (!await isCurrent()) return refuse('page_changed');
       if (typeof shot?.data !== 'string' || shot.data.length > 2800000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(shot.data)) return denied;
       await writeFile(new URL('screenshot.jpg', import.meta.url), Buffer.from(shot.data,'base64'), {flag:'wx'});
@@ -351,16 +372,20 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite) {
     if (!['read','click','fill','scroll','batch'].includes(p.op)) return denied;
     if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
     let doc;
+    mark('pin_document');
     try { doc = await pinnedDocument(page, tab.url); }
     catch (err) { return err?.message === 'document' ? refuse('page_changed') : denied; }
-    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent, claimWrite);
+    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent, claimWrite, mark);
+    mark('check_tab');
     if (!await doc.same() || !await isCurrent()) return refuse('page_changed');
     await noStop(p.stopPath);
     actionStarted = writes.has(p.op);
+    mark('action');
     const reply = await callDocument(page, doc, {op:p.op,id:p.element,text:p.text,direction:p.direction,url:tab.url});
     if (reply?.exceptionDetails) return actionStarted ? unknown : denied;
     const value = reply?.result?.value;
     if (value === 'denied') return refuse('element_unavailable');
+    mark('verify');
     if (!await isCurrent() || !await doc.same()) return actionStarted ? unknown : refuse('page_changed');
     if (p.op === 'read' && value && typeof value === 'object') return ok(chunks(JSON.stringify(value)));
     return value === 'ok' ? ok() : actionStarted ? unknown : denied;
