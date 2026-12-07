@@ -91,7 +91,7 @@ func denialReason(code string) string {
 	case "stopped", "space_absent", "tab_unavailable", "tab_occupied", "tab_not_web", "page_changed",
 		"element_unavailable", "identity_mismatch", "registry_unavailable", "registry_not_array",
 		"registry_id_missing", "registry_id_invalid_number", "registry_id_decimal_string",
-		"registry_id_other", "space_lookup_failed", "space_lookup_mismatch":
+		"registry_id_other", "space_lookup_failed", "space_lookup_mismatch", "page_busy":
 		return code
 	}
 	return "browser_or_guard"
@@ -122,6 +122,8 @@ func Hint(status, reason string) string {
 		return "The tab has no web page; use ego_open or ego_navigate first."
 	case "page_changed":
 		return "The page changed during the call; call ego_read again."
+	case "page_busy":
+		return "The page is running a script and is not responding. Nothing was sent. Wait a few seconds and call again; ego_tabs still works."
 	case "element_unavailable":
 		return "Call ego_read for current control IDs; only visible, enabled controls work: fill needs a textarea or a text/search input (no line breaks in an input), click needs a button of type button."
 	case "browser_or_guard":

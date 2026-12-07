@@ -91,25 +91,45 @@ async function requireSpace(id, title) {
   return task;
 }
 
-async function pinnedDocument(page, url) {
-  const frame = async () => {
-    const {frame} = (await page.cdp('Page.getFrameTree')).frameTree ?? {};
+// A page whose main thread is busy answers no CDP call for tens of seconds. Calls
+// made before the action boundary share one budget; spent, they are not sent
+// at all. The dropped call is left to end with the process.
+const pageBusyMs = 3000;
+class PageBusy extends Error {}
+const direct = call => call();
+
+function budget(ms) {
+  const end = Date.now() + ms;
+  return async call => {
+    const left = end - Date.now();
+    if (left <= 0) throw new PageBusy();
+    let timer;
+    try {
+      return await Promise.race([Promise.resolve().then(call),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new PageBusy()), left); })]);
+    } finally { clearTimeout(timer); }
+  };
+}
+
+async function pinnedDocument(page, url, within = direct) {
+  const frame = async within => {
+    const {frame} = (await within(() => page.cdp('Page.getFrameTree'))).frameTree ?? {};
     // CDP reports the fragment separately; keep the full URL in the binding.
     if (!frame?.id || !frame.loaderId || frame.parentId || typeof frame.url !== 'string') throw new Error('document');
     return {key:JSON.stringify([frame.id,frame.loaderId]), url:frame.url + (frame.urlFragment ?? '')};
   };
-  const first = await frame();
+  const first = await frame(within);
   if (first.url !== url) throw new Error('document');
-  const {root} = await page.cdp('DOM.getDocument', {depth:0});
+  const {root} = await within(() => page.cdp('DOM.getDocument', {depth:0}));
   if (root?.nodeType !== 9 || !Number.isSafeInteger(root.backendNodeId) || root.backendNodeId < 1) throw new Error('document');
-  const {object} = await page.cdp('DOM.resolveNode', {backendNodeId:root.backendNodeId});
-  const frameURL = async () => {
-    const observed = await frame();
+  const {object} = await within(() => page.cdp('DOM.resolveNode', {backendNodeId:root.backendNodeId}));
+  const frameURL = async (within = direct) => {
+    const observed = await frame(within);
     if (observed.key !== first.key) throw new Error('document');
     return observed.url;
   };
-  const same = async () => await frameURL() === url;
-  if (typeof object?.objectId !== 'string' || !object.objectId || !await same()) throw new Error('document');
+  const same = async (within = direct) => await frameURL(within) === url;
+  if (typeof object?.objectId !== 'string' || !object.objectId || !await same(within)) throw new Error('document');
   return {objectId:object.objectId, frameURL, same};
 }
 
@@ -189,7 +209,7 @@ async function claimBatchWrite() {
   await rename(new URL('write.ready', import.meta.url), new URL('write.claimed', import.meta.url));
 }
 
-async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimWrite, mark) {
+async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimWrite, mark, busyMs) {
   let claimed = false;
   const reads = [];
   let completed = 0;
@@ -202,7 +222,7 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
       receipt('denied', sent ? 'denied' : 'not_started', undefined, reason);
     try {
       mark('check_tab');
-      if (!await isCurrent() || !await doc.same()) return failure('page_changed');
+      if (!await isCurrent() || !await doc.same(budget(busyMs))) return failure('page_changed');
       await noStop(p.stopPath);
       if (writes.has(op) && !claimed) {
         try { await claimWrite(); } catch { return unknown; }
@@ -246,15 +266,15 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
       completed++;
     } catch (err) {
       // pinnedDocument's checks throw Error('document') when the bound document was replaced.
-      return failure(err instanceof Stopped ? 'stopped' : err instanceof SpaceFailure ? err.message :
-        err?.message === 'document' ? 'page_changed' : undefined);
+      return failure(err instanceof Stopped ? 'stopped' : err instanceof PageBusy ? 'page_busy' :
+        err instanceof SpaceFailure ? err.message : err?.message === 'document' ? 'page_changed' : undefined);
     }
   }
   return receipt('ok');
 }
 
 // mark names the stage about to start; the caller decides where it is recorded.
-export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark = () => {}) {
+export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark = () => {}, busyMs = pageBusyMs) {
   const noStop = async path => { try { await checkStop(path); } catch { throw new Stopped(); } };
   if (p.op === 'batch' && !validBatch(p.actions)) return denied;
   if (!/^[a-f0-9]{32}$/.test(p.nonce) || typeof p.stopPath !== 'string') return denied;
@@ -373,11 +393,13 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark 
     if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
     let doc;
     mark('pin_document');
-    try { doc = await pinnedDocument(page, tab.url); }
-    catch (err) { return err?.message === 'document' ? refuse('page_changed') : denied; }
-    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent, claimWrite, mark);
+    try { doc = await pinnedDocument(page, tab.url, budget(busyMs)); }
+    catch (err) {
+      return err instanceof PageBusy ? refuse('page_busy') : err?.message === 'document' ? refuse('page_changed') : denied;
+    }
+    if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent, claimWrite, mark, busyMs);
     mark('check_tab');
-    if (!await doc.same() || !await isCurrent()) return refuse('page_changed');
+    if (!await doc.same(budget(busyMs)) || !await isCurrent()) return refuse('page_changed');
     await noStop(p.stopPath);
     actionStarted = writes.has(p.op);
     mark('action');
@@ -391,6 +413,8 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark 
     return value === 'ok' ? ok() : actionStarted ? unknown : denied;
   } catch (err) {
     if (inspect && err instanceof SpaceFailure) return fail(err.message);
+    // Only calls before the action boundary are budgeted, so nothing was sent.
+    if (err instanceof PageBusy) return refuse('page_busy');
     if (actionStarted) return unknown;
     if (err instanceof Stopped) return inspect || p.op === 'create' ? denied : refuse('stopped');
     return err instanceof SpaceFailure ? refuse(err.message) : denied;

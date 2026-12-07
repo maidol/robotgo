@@ -226,6 +226,7 @@ async function write(p) {
 
 let claimed = false;
 let result = { status: 'denied' };
+let dedicated = false;
 try {
   // One freshly created directory per invocation; there is never a restage.
   mark('claim');
@@ -234,6 +235,7 @@ try {
   const p = await load();
   if (!p || Object.getPrototypeOf(p) !== Object.prototype) throw new Error('request');
   if (p.mode === 'dedicated') {
+    dedicated = true;
     const {runSpace} = await import('./space.mjs');
     result = await runSpace(p, requireNoStop, undefined, mark);
   } else {
@@ -248,3 +250,5 @@ try {
 }
 mark('report');
 console.log('EGO_BRIDGE_RECORD=' + JSON.stringify(result));
+// A discarded page call can keep Ego's connection open; leave once the record is out.
+if (dedicated) process.stdout.write('', () => process.exit(0));

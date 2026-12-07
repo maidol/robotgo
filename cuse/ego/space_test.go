@@ -404,6 +404,13 @@ func TestDedicatedSpaceAcceptsReusedOriginalID(t *testing.T) {
 
 func runSpaceBridgeFixture(t *testing.T, body string) {
 	t.Helper()
+	runSpaceBridgeFixtureWithin(t, body, 0)
+}
+
+// runSpaceBridgeFixtureWithin also fails the fixture when the node process is
+// still running after limit; zero means no limit.
+func runSpaceBridgeFixtureWithin(t *testing.T, body string, limit time.Duration) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node is required for the bridge fixture")
@@ -423,7 +430,13 @@ const clear = async () => {};
 let spaces, selected = [];
 globalThis.listTaskSpaces = async () => spaces;
 `
-	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", head+body, path)
+	ctx := t.Context()
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, node, "--input-type=module", "-e", head+body, path)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixed bridge fixture: %v: %s", err, output)
 	}
