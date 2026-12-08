@@ -53,5 +53,5 @@ test('#20 static: data-only SITES, no capture or exit calls, one PARAMS block, s
   assert.equal(src.split('// === M3X8 PARAMS END ===').length, 2);
   assert.match(src.slice(0, 1500), /Example[\s\S]*const PARAMS = \{ action: 'probe', spaceId: 18 \};/);
   const size = Buffer.byteLength(src);
-  assert.ok(size <= 28672, `template is ${size} bytes, budget 28672`);
+  assert.ok(size <= 32768, `template is ${size} bytes, budget 32768`);
 });

@@ -44,6 +44,9 @@ const WORDS = {
   uploadBusy: ['上传中', 'Uploading'],
   uploadFail: ['上传失败', 'Upload failed'],
   saved: ['已保存', '保存成功', 'Saved', 'Draft saved'],
+  success: ['发送成功', '已发送', '邮件已发送', 'Message sent', 'Sent'],
+  failure: ['发送失败', 'Failed to send', "couldn't be sent"],
+  dialog: ['[role=dialog]', '[role=alertdialog]', '.nui-msgbox'],
 };
 const SITE_KEYS = ['id', 'hosts', 'verified', 'words', 'recipient', 'send', 'editor', 'file', 'signals', 'loggedInHint', 'notes'];
 const STAGES = ['params', 'sites', 'space', 'scan', 'compose', 'upload', 'draft', 'send', 'poll', 'emit'];
@@ -137,7 +140,14 @@ function m3x8Scan(a) {
     const r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   };
-  if (a.count) return all(document, '*').filter(e => has(ownText(e), W[a.count]) && shown(e)).length;
+  // Signal counts. Short words ('Sent', '已发送') are also folder names, so
+  // they must be an element's whole text; longer phrases match as substrings.
+  if (a.count === 'dialog') return all(document, W.dialog.join(',')).filter(shown).length;
+  if (a.count) {
+    const short = w => /^[a-z]{1,4}$/.test(low(w)) || low(w).length <= 3;
+    const exact = W[a.count].filter(short), part = W[a.count].filter(w => !short(w));
+    return all(document, '*').filter(e => { const t = ownText(e); return shown(e) && (hit(t, exact) || has(t, part)); }).length;
+  }
 
   // Clickable controls: role + name, then aria-label/title, then visible text.
   function buttons(root, kind) {
@@ -282,7 +292,7 @@ function m3x8Scan(a) {
   if (!a.want) return out;
 
   if (a.want === 'file') return file;
-  if (a.want === 'send') return sends.length === 1 ? point(sends[0]) : null;
+  if (a.want === 'send') return sends.length ? point(sends[0]) : null;
   if (a.want === 'draft') { const d = buttons(root, 'draft'); return d.length ? point(d[0]) : null; }
   if (a.want === 'subject') { subject.focus(); subject.select(); return true; }
   if (a.want !== 'body' || !editor) return null;
@@ -419,6 +429,59 @@ async function compose(page, site, provider, scan) {
   return { ok: true, action: 'compose', opened, wrote, uploadedNow, draftSaved, probe: probeOf(await scanPage(page, site), provider) };
 }
 
+const signals = async (page, site) => ({
+  success: await scanPage(page, site, { count: 'success' }),
+  failure: await scanPage(page, site, { count: 'failure' }),
+  dialog: await scanPage(page, site, { count: 'dialog' }),
+});
+
+// send checks the composer against PARAMS, clicks the one send control once,
+// then polls every second for up to 20 s for signals that were not there
+// before the click. It never clicks twice and never clicks inside a dialog.
+async function send(page, site, provider, scan) {
+  const probe = probeOf(scan, provider);
+  if (!scan.composers) return fail('precheck_failed', { reasons: ['composer_closed'], probe });
+  const reasons = [];
+  if (scan.recipientCount < 1) reasons.push('no_recipient');
+  if (!scan.subjectMatches) reasons.push('subject_mismatch');
+  if (!scan.bodyMatches) reasons.push('body_mismatch');
+  if (scan.attachments.length !== P.attachments.length) reasons.push('attachments_mismatch');
+  else if (scan.attachments.some(x => !x.uploaded)) reasons.push('attachment_not_uploaded');
+  /*M:single-send*/
+  if (scan.sendCount !== 1) reasons.push('send_control_count');
+  /*/M*/
+  const count = reasons.includes('send_control_count') ? { sendCount: scan.sendCount } : {};
+  /*M:no-click-on-fail*/
+  if (reasons.length) return fail('precheck_failed', { reasons, ...count, probe });
+  /*/M*/
+  const at = await scanPage(page, site, { want: 'send' });
+  if (!at) return fail('precheck_failed', { reasons: ['send_control_count'], sendCount: 0, probe });
+
+  const base = await signals(page, site);
+  await click(page, at);
+  stage = 'poll';
+  /*M:poll-20s*/
+  const limit = 20;
+  /*/M*/
+  let now = base, sent = 'unknown', waitedSec = 0;
+  while (waitedSec < limit) {
+    await sleep(1000);
+    waitedSec++;
+    now = await signals(page, site);
+    if (now.success > base.success) { sent = true; break; }
+    if (now.failure > base.failure) { sent = false; break; }
+    if (now.dialog > base.dialog) break;
+  }
+  const after = await scanPage(page, site);
+  return {
+    ok: true, action: 'send', sent, waitedSec,
+    signals: {
+      success: now.success > base.success, failure: now.failure > base.failure,
+      dialog: now.dialog > base.dialog, composerGone: after.composers === 0,
+    },
+  };
+}
+
 function probeOf(scan, provider) {
   return {
     provider, loggedIn: scan.loggedIn, composeOpen: scan.composers > 0, recipientCount: scan.recipientCount,
@@ -456,7 +519,7 @@ async function main() {
   }
   stage = P.action;
   if (P.action === 'compose') return compose(page, site, provider, scan);
-  throw new Error('not implemented');
+  return send(page, site, provider, scan);
 }
 
 // emit checks every key and value against the output whitelist; anything

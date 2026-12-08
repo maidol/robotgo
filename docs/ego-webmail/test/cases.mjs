@@ -139,6 +139,78 @@ export const cases = [
     checkExpect: { subjectWrites: 1, bodyWrites: 1, uploads: ['a.md', 'b.md'], sendClicks: 0, leftovers: [] },
   },
   {
+    id: '#8', title: 'send clicks once and the generic words alone read success after 4.5 s',
+    fixture: 'generic.html', query: 'open&chips=1&fill&success=5s',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'send', sent: true, waitedSec: 5,
+      signals: { success: true, failure: false, dialog: false, composerGone: true },
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 1,
+  },
+  {
+    id: '#9', title: 'no recipient: precheck fails and nothing is clicked',
+    fixture: 'generic.html', query: 'open&fill',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: { ok: false, action: 'send', error: 'precheck_failed', reasons: ['no_recipient'], probe: composed() },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 0,
+  },
+  {
+    id: '#10', title: 'two unexplained send controls: probe is ambiguous, send refuses without clicking',
+    fixture: 'generic.html', query: 'open&chips=1&fill&twoSend',
+    runs: [
+      { params: { action: 'probe' }, expect: { ok: false, action: 'probe', error: 'ambiguous', what: 'send' } },
+      {
+        params: { action: 'send', subject: SUBJECT, body: BODY },
+        expect: {
+          ok: false, action: 'send', error: 'precheck_failed', reasons: ['send_control_count'], sendCount: 2,
+          probe: composed({ recipientCount: 1 }),
+        },
+      },
+    ],
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 0,
+  },
+  {
+    id: '#11', title: 'a failure notice after the click reads sent false',
+    fixture: 'generic.html', query: 'open&chips=1&fill&sendResult=fail',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'send', sent: false, waitedSec: 1,
+      signals: { success: false, failure: true, dialog: false, composerGone: false },
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 1,
+  },
+  {
+    id: '#12', title: 'a dialog after the click stops polling with sent unknown',
+    fixture: 'generic.html', query: 'open&chips=1&fill&sendResult=dialog',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'send', sent: 'unknown', waitedSec: 1,
+      signals: { success: false, failure: false, dialog: true, composerGone: false },
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 1,
+  },
+  {
+    id: '#13', title: 'no signal within 20 s reads sent unknown',
+    fixture: 'generic.html', query: 'open&chips=1&fill&sendResult=never',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'send', sent: 'unknown', waitedSec: 20,
+      signals: { success: false, failure: false, dialog: false, composerGone: false },
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 1,
+  },
+  {
+    id: '#23', title: 'a success notice already on the page before the click does not count',
+    fixture: 'generic.html', query: 'open&chips=1&fill&sendResult=never&staleToast',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'send', sent: 'unknown', waitedSec: 20,
+      signals: { success: false, failure: false, dialog: false, composerGone: false },
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 1,
+  },
+  {
     id: '#15', title: 'a space the user controls is refused without touching the page',
     fixture: 'generic.html', ownership: 'user', params: { action: 'probe' },
     expect: { ok: false, action: 'probe', error: 'user_has_control' },

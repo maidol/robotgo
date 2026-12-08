@@ -13,7 +13,11 @@ main{margin-left:160px;padding:8px}
 <body>
 <!-- Generic webmail fixture: aria-label buttons, contenteditable body,
      role=option address chips. Behaviour comes from ?mode flags:
-     open, chips=N, twoComposers, upload=3s|fail (default: done in 200 ms).
+     open, chips=N, twoComposers, upload=3s|fail (default: done in 200 ms),
+     fill (subject and two body lines already in place), twoSend,
+     sendResult=fail|dialog|never (default: success), success=5s (success
+     after 4.5 s instead of 0.5 s), staleToast (a success notice left over
+     from an earlier send is already on the page).
      The header and list hold addresses on purpose: a recipient count that
      looks outside the composer sees them. window.__m3x8 records writes,
      uploads and send clicks for the harness. -->
@@ -38,9 +42,29 @@ function composer() {
     <div class="atts"></div><input type="file" class="file" hidden>
     <div class="bar"><div role="button" aria-label="Send" class="send">Send</div>
       <button type="button" class="draft">Save draft</button></div>`;
+  if (q.has('twoSend')) {
+    s.querySelector('.bar').insertAdjacentHTML('afterbegin', '<div role="button" aria-label="Send" class="send">Send</div>');
+  }
+  if (q.has('fill')) {
+    s.querySelector('[aria-label=Subject]').value = 'Weekly notes';
+    s.querySelector('[contenteditable]').innerHTML = '<div>Line one</div><div>Line two</div>';
+  }
   document.getElementById('main').append(s);
   wire(s);
   return s;
+}
+function notice(html) {
+  document.body.insertAdjacentHTML('beforeend', html);
+}
+function onSend(s) {
+  window.__m3x8.sendClicks++;
+  const mode = q.get('sendResult') || 'success';
+  if (mode === 'never') return;
+  setTimeout(() => {
+    if (mode === 'fail') notice('<div class="toast" style="position:fixed;top:0">Failed to send</div>');
+    else if (mode === 'dialog') notice('<div role="alertdialog">Send without a subject?</div>');
+    else { s.remove(); notice('<div class="toast" style="position:fixed;top:0">邮件已发送</div>'); }
+  }, q.get('success') === '5s' ? 4500 : 500);
 }
 // A write is the first input after the field gains focus.
 function wire(s) {
@@ -49,6 +73,7 @@ function wire(s) {
     el.addEventListener('focus', () => { armed = true; });
     el.addEventListener('input', () => { if (armed) { window.__m3x8[key]++; armed = false; } });
   }
+  for (const b of s.querySelectorAll('.send')) b.addEventListener('click', () => onSend(s));
   s.querySelector('.file').addEventListener('change', e => {
     for (const f of e.target.files) upload(s, f.name);
     e.target.value = '';
@@ -82,6 +107,7 @@ function addChips(s, n) {
     s.querySelector('.chips').append(c);
   }
 }
+if (q.has('staleToast')) notice('<div class="toast">邮件已发送</div>');
 if (q.has('open')) addChips(composer(), Number(q.get('chips') || 0));
 if (q.has('twoComposers')) { composer(); composer(); }
 document.getElementById('compose').addEventListener('click', () => {
