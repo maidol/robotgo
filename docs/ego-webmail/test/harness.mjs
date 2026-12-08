@@ -10,13 +10,16 @@
 // browser touches lives under $HOME/m3x8-run-* and the browser is shut down
 // with CDP Browser.close.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const FIXTURES = fileURLToPath(new URL('../fixtures/', import.meta.url));
+// M3X8_TEMPLATE lets mutate.mjs point the suite at a mutated copy.
+export const templatePath = () => process.env.M3X8_TEMPLATE || fileURLToPath(new URL('../webmail.mjs', import.meta.url));
+const PARAMS_BLOCK = /\/\/ === M3X8 PARAMS BEGIN ===\n[\s\S]*?\/\/ === M3X8 PARAMS END ===\n/;
 export const HOSTS = ['mail.163.com', 'mail.example.test'];
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
 
@@ -110,9 +113,15 @@ export async function startBrowser() {
   proc.once('error', () => { exited = true; });
   proc.stderr.on('data', b => { log = (log + b).slice(-4096); });
 
+  // The template writes attachments under os.tmpdir(); the snap browser can
+  // only read them there if TMPDIR points into the run directory.
+  const savedTmp = process.env.TMPDIR;
+  process.env.TMPDIR = join(dir, 'tmp');
   const cleanup = async () => {
     await server.close();
     rmSync(dir, { recursive: true, force: true });
+    if (savedTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = savedTmp;
   };
   const portFile = join(dir, 'ud', 'DevToolsActivePort');
   for (let i = 0; i < 200 && !exited && !existsSync(portFile); i++) await sleep(100);
@@ -146,6 +155,7 @@ export async function startBrowser() {
       await within(loaded, 15000, () => { throw new Error(`load timeout: ${url}`); });
       return { label, targetId, url, page };
     },
+    closePage(tab) { return cdp.send('Target.closeTarget', { targetId: tab.targetId }); },
     // close shuts Chromium down over CDP and removes the run directory.
     async close() {
       try { await within(cdp.send('Browser.close'), 2000); } catch {}
@@ -160,11 +170,19 @@ export async function startBrowser() {
 
 // fakeEgo installs the Ego globals the template calls. Every page.cdp call is
 // counted so a test can assert that a refusal touched the page zero times.
-export function fakeEgo({ spaceId = 7, ownership = 'agent', tabs = [] } = {}) {
+// tamper(method, params, result) may rewrite a reply, to test the template's
+// output whitelist against a page function that returns something it should not.
+export function fakeEgo({ spaceId = 7, ownership = 'agent', tabs = [], tamper } = {}) {
   const calls = [];
   const wrapped = tabs.map(t => ({
     ...t,
-    page: { cdp: (method, params) => { calls.push(method); return t.page.cdp(method, params); } },
+    page: {
+      cdp: async (method, params) => {
+        calls.push(method);
+        const result = await t.page.cdp(method, params);
+        return tamper ? tamper(method, params, result) : result;
+      },
+    },
   }));
   const saved = { listTaskSpaces: globalThis.listTaskSpaces, taskSpace: globalThis.taskSpace };
   globalThis.listTaskSpaces = async () => [{ id: spaceId, ownership, title: 'm3x8-test' }];
@@ -176,4 +194,25 @@ export function fakeEgo({ spaceId = 7, ownership = 'agent', tabs = [] } = {}) {
     calls,
     restore() { Object.assign(globalThis, saved); },
   };
+}
+
+let runs = 0;
+// runTemplate puts params into the template's PARAMS block, runs the result as
+// a module, and returns every console.log line plus the parsed M3X8_RESULT.
+export async function runTemplate(params, dir) {
+  const src = readFileSync(templatePath(), 'utf8');
+  if (!PARAMS_BLOCK.test(src)) throw new Error('template has no PARAMS block');
+  const block = `// === M3X8 PARAMS BEGIN ===\nconst PARAMS = ${JSON.stringify(params)};\n// === M3X8 PARAMS END ===\n`;
+  const file = join(dir, `run-${process.pid}-${++runs}.mjs`);
+  writeFileSync(file, src.replace(PARAMS_BLOCK, () => block));
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  try {
+    await import(pathToFileURL(file).href);
+  } finally {
+    console.log = log;
+  }
+  const hits = lines.filter(l => l.startsWith('M3X8_RESULT '));
+  return { lines, hits, result: hits.length === 1 ? JSON.parse(hits[0].slice('M3X8_RESULT '.length)) : undefined };
 }

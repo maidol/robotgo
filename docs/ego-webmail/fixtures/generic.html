@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mail</title>
+<style>
+body{font:14px sans-serif;margin:0}
+header{padding:8px;background:#eee}
+nav{float:left;width:140px;padding:8px}
+main{margin-left:160px;padding:8px}
+.composer{border:1px solid #888;padding:8px;margin:8px 0;width:520px}
+.composer [contenteditable]{min-height:120px;border:1px solid #ccc}
+.chip{display:inline-block;background:#def;margin:2px;padding:0 4px}
+[role=button]{cursor:pointer;display:inline-block;padding:2px 6px;border:1px solid #999}
+</style></head>
+<body>
+<!-- Generic webmail fixture: aria-label buttons, contenteditable body,
+     role=option address chips. Behaviour comes from ?mode flags:
+     open, chips=N, twoComposers. The header and list hold addresses on
+     purpose: a recipient count that looks outside the composer sees them. -->
+<header><span class="account">owner@example.test</span> <span>Inbox (3)</span></header>
+<nav>
+  <div role="button" aria-label="Compose" id="compose">Compose</div>
+  <div class="folder">Inbox</div>
+  <div class="folder">Sent</div>
+</nav>
+<main id="main"><ul class="list"><li>Weekly report from boss@example.test</li></ul></main>
+<script>
+const q = new URLSearchParams(location.search);
+window.__m3x8 = { subjectWrites: 0, bodyWrites: 0, uploads: [], sendClicks: 0 };
+function composer() {
+  const s = document.createElement('section');
+  s.className = 'composer';
+  s.setAttribute('role', 'dialog');
+  s.innerHTML = `
+    <div class="to"><span class="lbl">To</span><span class="chips"></span><input type="text" aria-label="To"></div>
+    <div><input type="text" aria-label="Subject"></div>
+    <div contenteditable="true" role="textbox" aria-label="Message Body"></div>
+    <div class="atts"></div><input type="file" class="file" hidden>
+    <div class="bar"><div role="button" aria-label="Send" class="send">Send</div>
+      <button type="button" class="draft">Save draft</button></div>`;
+  document.getElementById('main').append(s);
+  return s;
+}
+function addChips(s, n) {
+  for (let i = 1; i <= n; i++) {
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.setAttribute('role', 'option');
+    c.textContent = `r${i}@example.test`;
+    s.querySelector('.chips').append(c);
+  }
+}
+if (q.has('open')) addChips(composer(), Number(q.get('chips') || 0));
+if (q.has('twoComposers')) { composer(); composer(); }
+document.getElementById('compose').addEventListener('click', () => {
+  if (!document.querySelector('.composer')) composer();
+});
+</script>
+</body></html>
