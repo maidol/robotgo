@@ -11,16 +11,24 @@ body{font:14px sans-serif;margin:0}
 [role=button]{display:inline-block;padding:2px 8px;border:1px solid #999;cursor:pointer}
 .row{margin:4px 0}
 .js-component-emailblock{display:inline-block;background:#def;margin:0 2px}
+.kZ0{display:flex;margin:4px 0}.kZ0>.lbl{width:60px}.dG0{flex:1}
+.nui-fGetout input{width:1px;height:1px;border:0;padding:0}
+.js-component-emailinput{display:inline-block}
 iframe.APP-editor-iframe{width:540px;height:320px;border:1px solid #ccc}
 #loginDiv iframe{width:360px;height:240px}
 </style></head>
 <body>
-<!-- NetEase-style fixture, written from known behaviour; step 9 aligns it with
-     a read-only structure probe of the real page. Compose entry is an LI;
-     recipients are address blocks with an empty input; the body is an iframe
-     in design mode; a send button sits in both the top and bottom toolbar;
-     uploads show 上传中 then 上传完成; a send shows 发送成功.
-     Modes: open, chips=N, fill (subject and two body lines in place),
+<!-- NetEase-style fixture. Step 9 aligned it with a read-only structure probe
+     of the real page (class names and nesting only; all text is made up).
+     Compose entry is an LI. Recipients sit in three identical rows (to, cc,
+     bcc): the row label is an <a> five levels above the combobox, and the
+     combobox's aria-label is longer than the label, so the generic layer
+     cannot match the field; address blocks sit before the combobox. The body
+     is an iframe with a contenteditable body; a send button sits in both the
+     top and bottom toolbar; uploads show 上传中 then 上传完成; a send shows
+     发送成功.
+     Modes: open, chips=N (to row), cc=N, bcc=N, plainTo, fill (subject and two body
+     lines in place),
      success=5s (发送成功 after 4.5 s instead of 0.5 s),
      login (sign-in form in a cross-origin iframe, no password field in this
      document). window.__m3x8.sendWhich records which send was clicked. -->
@@ -42,7 +50,12 @@ if (q.has('login')) {
   document.getElementById('write').addEventListener('click', () => {
     if (!document.querySelector('.cmp')) composer();
   });
-  if (q.has('open')) addChips(composer(), Number(q.get('chips') || 0));
+  if (q.has('open')) {
+    const s = composer();
+    addChips(s, 'eB0', Number(q.get('chips') || 0));
+    addChips(s, 'jL0cc', Number(q.get('cc') || 0));
+    addChips(s, 'jL0bcc', Number(q.get('bcc') || 0));
+  }
 }
 function composer() {
   const s = document.createElement('section');
@@ -50,14 +63,14 @@ function composer() {
   s.innerHTML = `
     <div class="bar top"><div role="button" class="nui-mainBtn send" data-pos="top"><span class="nui-btn-text">发送</span></div>
       <div role="button" class="draft"><span class="nui-btn-text">存草稿</span></div></div>
-    <div class="row"><label>收件人</label><div class="addr"><input type="text" class="nui-editableAddr-ipt"></div></div>
-    <div class="row"><label>主 题</label><div><input type="text" class="subj"></div></div>
+    ${q.has('plainTo') ? plainTo() : row('eB0', '收件人', '在这里填写收件人的邮箱地址')}${row('jL0cc', '抄 送', '在这里填写抄送人的邮箱地址')}${row('jL0bcc', '密 送', '在这里填写密送人的邮箱地址')}
+    <div class="kZ0 fu0"><span class="cr1">主 题</span><div class="js-component-input nui-ipt"><input type="text" class="nui-ipt-input subj"></div></div>
     <div class="atts"></div><input type="file" class="file" hidden>
     <iframe class="APP-editor-iframe"></iframe>
     <div class="bar bottom"><div role="button" class="nui-mainBtn send" data-pos="bottom"><span class="nui-btn-text">发送</span></div></div>`;
   document.getElementById('main').append(s);
   const d = s.querySelector('iframe').contentDocument;
-  d.designMode = 'on';
+  d.body.contentEditable = 'true';
   if (q.has('fill')) {
     s.querySelector('.subj').value = 'Weekly notes';
     d.body.innerHTML = '<div>Line one</div><div>Line two</div>';
@@ -89,10 +102,23 @@ function upload(s, name) {
   s.querySelector('.atts').append(row);
   setTimeout(() => { row.querySelector('.st').textContent = '上传完成'; }, 200);
 }
-function addChips(s, n) {
+// row builds one recipient row: label <a> in the row's first child, and
+// row > dG0 > bz0 > {emailhide > input; emailcontainer > blocks + emailinput > combobox}.
+function row(cls, label, aria) {
+  return `<div class="kZ0 ${cls}"><div class="lbl"><a class="js-component-link nui-txt-link">${label}</a></div>
+    <div class="dG0"><div class="bz0"><div class="js-component-emailhide nui-fGetout"><input type="text" role="presentation"></div>
+    <div class="js-component-emailcontainer nui-multiLineIpt C-multiLineIpt nui-ipt"><div class="js-component-emailinput nui-addr nui-editableAddr nui-editableAddr-edit"><input type="text" class="nui-editableAddr-ipt" role="combobox" aria-label="${aria}"></div></div></div></div></div>`;
+}
+// plainTo is the to row with its label right before the field, which the
+// generic layer can match; only #24 uses it, to reach the send-button check.
+function plainTo() {
+  return `<div class="kZ0 eB0"><label>收件人</label><div class="js-component-emailcontainer"><div class="js-component-emailinput"><input type="text" class="nui-editableAddr-ipt"></div></div></div>`;
+}
+function addChips(s, cls, n) {
+  const input = s.querySelector(`.kZ0.${cls} .js-component-emailinput`);
   for (let i = 1; i <= n; i++) {
-    s.querySelector('.addr input').insertAdjacentHTML('beforebegin',
-      `<div class="js-component-emailblock"><span class="nui-addr-name">r${i}</span><span class="nui-addr-email">&lt;r${i}@example.test&gt;</span></div>`);
+    input.insertAdjacentHTML('beforebegin', `<div class="js-component-emailblock nui-editableAddr nui-addr nui-addr-hasAdd">` +
+      `<strong class="nui-addr-name">${cls}${i}</strong><em class="nui-addr-email">&lt;${cls}${i}@example.com&gt;</em><a class="nui-addr-add"></a></div>`);
   }
 }
 </script>

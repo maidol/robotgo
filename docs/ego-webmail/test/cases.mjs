@@ -273,8 +273,26 @@ export const cases = [
     checkExpect: { uploads: ['a.md'], sendClicks: 0, sendWhich: [], leftovers: [] },
   },
   {
+    id: '#30', title: 'netease: only the to row counts, not the cc and bcc rows',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=2&cc=1&bcc=1', params: { action: 'probe' },
+    expect: {
+      ok: true, action: 'probe',
+      probe: { ...netease, composeOpen: true, recipientCount: 2, subjectLength: 0, bodyLength: 0, attachments: [] },
+    },
+  },
+  {
+    id: '#31', title: 'netease: an empty to row with a cc address is no_recipient, no click',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=0&cc=1&fill',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: false, action: 'send', error: 'precheck_failed', reasons: ['no_recipient'],
+      probe: { ...netease, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length, attachments: [] },
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 0,
+  },
+  {
     id: '#24', title: 'the same page off the netease hosts is generic, so two send buttons are ambiguous',
-    fixture: 'netease.html', query: 'open&chips=1', params: { action: 'probe' },
+    fixture: 'netease.html', query: 'open&chips=1&plainTo', params: { action: 'probe' },
     expect: { ok: false, action: 'probe', error: 'ambiguous', what: 'send' },
   },
   {

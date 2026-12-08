@@ -23,7 +23,7 @@ const GLOB = 'docs/ego-webmail/test/*.test.mjs';
 // The code between /*M:<name>*/ and /*/M*/ is replaced by `with`.
 export const MUTANTS = [
   { name: 'upload-wait', with: 'return true;', expect: ['#4', '#6'] },
-  { name: 'chip-count', with: '', expect: ['#5', '#8', '#17', '#18'] },
+  { name: 'chip-count', with: '', expect: ['#5', '#8', '#17', '#18', '#30'] },
   { name: 'single-send', with: '', expect: ['#10'] },
   { name: 'poll-20s', with: 'const limit = 2;', expect: ['#8', '#18'] },
   { name: 'no-click-on-fail', with: '', expect: ['#9', '#10'] },

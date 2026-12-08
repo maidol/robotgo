@@ -57,10 +57,13 @@ const SITES = [
   {
     id: 'netease', hosts: ['mail.163.com', 'mail.126.com', 'mail.yeah.net'], verified: 'untested',
     words: { compose: ['写 信'] },
+    recipient: { field: '.js-component-emailcontainer input.nui-editableAddr-ipt', container: '.js-component-emailcontainer', chip: '.js-component-emailblock' },
+    editor: { iframe: 'iframe.APP-editor-iframe' },
+    file: { selector: 'input[type=file][multiple]' },
     send: { duplicates: 'top-bottom' },
     signals: { success: ['发送成功'], failure: ['发送失败'], dialog: ['.nui-msgbox'], upload: { busy: ['上传中'], fail: ['上传失败'] } },
     loggedInHint: { loggedOut: ['iframe[id^="x-URS-iframe"]', 'iframe[src*="dl.reg.163.com"]'] },
-    notes: '收件人是地址块，输入框值为空；发送按钮在上下工具栏各有一个；登录表单在跨域 iframe 中。选择器待第 9 步实测',
+    notes: '收件人、抄送、密送三行结构相同，标签在输入框上方第 5 层，靠 recipient.field 取第一行；正文 iframe 的 body 可编辑；发送按钮上下各一个；登录表单在跨域 iframe 中。选择器按第 9 步只读探查填写',
   },
   { id: 'qq', hosts: ['mail.qq.com', 'wx.mail.qq.com'], verified: 'untested', notes: '正文在 iframe 中' },
   { id: 'gmail', hosts: ['mail.google.com'], verified: 'untested', notes: '收件人为 chip；发送按钮 aria-label 带快捷键后缀' },
@@ -218,6 +221,12 @@ function m3x8Scan(a) {
       }
       return false;
     };
+    // A site's recipient.field wins; the first match is the to row (163's to,
+    // cc and bcc rows are built alike and the to row comes first).
+    if (kind === 'to' && a.site?.recipient?.field) {
+      const f = all(root, a.site.recipient.field).filter(shown);
+      if (f.length) return [f[0]];
+    }
     const layers = [
       e => hit(e.getAttribute('aria-label') || by(e), list),
       e => hit(e.getAttribute('title'), list),

@@ -90,7 +90,7 @@ node docs/ego-webmail/pack.mjs --action compose --space 18 \
 | `id`、`hosts` | `location.hostname` 等于某个 host，或以 `.host` 结尾，就算匹配 |
 | `verified` | `'untested'`，或者实测记录，如 `'163 live YYYY-MM-DD'` |
 | `words` | 追加到词表，如 `{compose:['写 信']}` |
-| `recipient` | `{container, chip}`：收件人容器和地址块的选择器 |
+| `recipient` | `{field, container, chip}`：收件人输入框（取 composer 里第一个可见的；找不到时走通用层）、收件人容器、地址块的选择器 |
 | `send` | `{duplicates:'top-bottom'}`：上下各有一个同名发送按钮时，取上面那个 |
 | `editor` | `{iframe}`：正文 iframe 的选择器 |
 | `file` | `{selector}`：file input 不在写信窗口里时使用 |
