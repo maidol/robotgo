@@ -24,7 +24,7 @@
 
 1. 把页面所在的 TaskSpace 交给用户：`const task = await taskSpace(<id 或名称>); await task.handOff();`。
 2. 告诉用户要做什么，并写明：“做完回复我‘好了’，我就收回浏览器继续。”用户回复“好了”，就算同意你收回。
-3. 收回时用 `claimTaskSpace(<spaceId>)`。不要不问用户就用 `takeOverTaskSpace` 接管用户的 Space，Ego 明确禁止这样做。
+3. 用户回复“好了”之后，用 `takeOverTaskSpace(<spaceId>)` 收回控制权。用户没有明确说可以继续之前，不要收回，也不要重试。`claimTaskSpace` 只用于本来就归用户的 Space，用之前同样要先征得用户同意。
 4. 不确定控制权在谁手里时，先用 `listTaskSpaces()` 看 `ownership`。只在 `ownership === 'agent'` 的 Space 里点击和填写。
 
 ## 4. 点击、发送与结果确认
