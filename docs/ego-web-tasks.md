@@ -27,7 +27,18 @@
 3. 用户回复“好了”之后，用 `takeOverTaskSpace(<spaceId>)` 收回控制权。用户没有明确说可以继续之前，不要收回，也不要重试。`claimTaskSpace` 只用于本来就归用户的 Space，用之前同样要先征得用户同意。
 4. 不确定控制权在谁手里时，先用 `listTaskSpaces()` 看 `ownership`。只在 `ownership === 'agent'` 的 Space 里点击和填写。
 
-## 4. 点击、发送与结果确认
+## 4. 发网页邮件
+
+1. **先用模板，不要现场写脚本。** 模板是 `docs/ego-webmail/webmail.mjs`，说明见 `docs/ego-webmail/README.md`。整份文件作为 `ego_script` 源码提交，只改 PARAMS 块；结果是 `stderr` 里的一行 `M3X8_RESULT {json}`。
+2. **顺序固定：先 `probe`，再 `compose`，最后 `send`。** 发送前要不要再问用户，按第 1 节第 1 条：任务原文已经授权发送的，不再问；没写明的，发送前确认一次。
+   - `probe` 看登录状态、写信窗口、收件人数等。
+   - `compose` 写主题、正文，传附件，存草稿，不发送。带附件时用 `docs/ego-webmail/pack.mjs` 生成源码，它会编码附件，超过 64 KiB 时拆成 `compose-1.mjs`、`compose-2.mjs` 等，依次运行即可。
+   - `send` 的参数要列出全部附件名。
+3. **收件人由用户填写**（第 3 节）。`probe` 只报告 `recipientCount`。
+4. **`send` 只发一次。** 返回 `sent:'unknown'` 时不要重发，按本规程第 5 节第 4 条办。返回 `precheck_failed` 时，按 `reasons` 修正后重新 `compose`。
+5. 模板返回 `unsupported`、`ambiguous`、`precheck_failed`，且照提示修正后仍不行，才按本规程自己写脚本，并且仍然遵守第 2 节的隐私要求。
+
+## 5. 点击、发送与结果确认
 
 1. 一个脚本做完一整段：例如“打开写信窗口、填主题和正文、挂附件、检查”放在同一个脚本里，不要一个问题一个探测脚本。
 2. 有附件时，发送前先等附件上传完成：页面出现“上传完成”，或者进度条消失。
@@ -35,7 +46,7 @@
 4. 20 秒内既没有成功提示也没有弹窗：**停下，不要再点一次。** 把各项检查的布尔结果报给用户，请用户看一眼页面或去“已发送”核对。用户确认一次，最多只发送一次。
 5. 点击后页面没反应时，先查三件事：控制权是不是在 agent 手里（第 3 节第 4 条）；页面上有没有 Ego 的接管蒙层；要点的是不是真正可见的那个元素（同名按钮可能有两个）。查完再决定怎么点，不要换个按钮盲点。
 
-## 5. 脚本细节
+## 6. 脚本细节
 
 1. `ego_script` 里 `console.log` 的输出出现在 `ego_script_status` 结果的 `stderr` 字段里，`stdout` 通常是空的。
 2. `stderr` 开头的 “Ego Lite update is available” 只是提示，不要执行升级。

@@ -203,8 +203,13 @@ export async function runTemplate(params, dir) {
   const src = readFileSync(templatePath(), 'utf8');
   if (!PARAMS_BLOCK.test(src)) throw new Error('template has no PARAMS block');
   const block = `// === M3X8 PARAMS BEGIN ===\nconst PARAMS = ${JSON.stringify(params)};\n// === M3X8 PARAMS END ===\n`;
+  return runSource(src.replace(PARAMS_BLOCK, () => block), dir);
+}
+
+// runSource runs a complete script (e.g. one written by pack.mjs) as is.
+export async function runSource(src, dir) {
   const file = join(dir, `run-${process.pid}-${++runs}.mjs`);
-  writeFileSync(file, src.replace(PARAMS_BLOCK, () => block));
+  writeFileSync(file, src);
   const lines = [];
   const log = console.log;
   console.log = (...args) => { lines.push(args.join(' ')); };

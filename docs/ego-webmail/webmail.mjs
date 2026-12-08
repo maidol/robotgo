@@ -11,6 +11,29 @@
 //
 // Example, read the page state of TaskSpace 18:
 //   const PARAMS = { action: 'probe', spaceId: 18 };
+// Write a draft (opens the composer if needed, never sends). Build this with
+// pack.mjs, which encodes attachments and splits them across scripts when one
+// script would pass 64 KiB; run each script in turn, the composer is reused:
+//   node docs/ego-webmail/pack.mjs --action compose --space 18 \
+//     --subject-file s.txt --body-file b.txt --out out/ guide.md notes.md
+//   -> out/compose-1.mjs (guide.md), out/compose-2.mjs (notes.md)
+// Send, once sending is authorized (procedure §1); list every attachment name so the
+// precheck can see them all (no content needed):
+//   const PARAMS = { action: 'send', spaceId: 18, subject: 'Notes', body: 'Hi\nBye',
+//     attachments: [{ name: 'guide.md' }, { name: 'notes.md' }] };
+// Recipients are typed by the user; the template only counts them.
+//
+// Results (ok:false carries `error`):
+//   bad_params {field}        PARAMS failed validation; nothing touched
+//   user_has_control          the Space is the user's; hand-back is needed
+//   not_logged_in {probe}     sign-in page; ask the user to log in
+//   ambiguous {what}          two tabs/composers/send controls; narrow it down
+//   unsupported {missing}     a control was not found; write your own script
+//   attachment_failed {name, reason: sha256|upload_error|timeout}
+//   precheck_failed {reasons, probe}   send checked the page and did NOT click
+//   script_error {stage}      unexpected exception at that stage
+// send ok:true has sent: true | false | 'unknown'. On 'unknown' do not send
+// again: report the signals and let the user check the Sent folder.
 //
 // === M3X8 PARAMS BEGIN ===
 const PARAMS = {
