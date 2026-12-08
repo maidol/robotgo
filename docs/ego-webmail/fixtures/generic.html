@@ -13,8 +13,10 @@ main{margin-left:160px;padding:8px}
 <body>
 <!-- Generic webmail fixture: aria-label buttons, contenteditable body,
      role=option address chips. Behaviour comes from ?mode flags:
-     open, chips=N, twoComposers. The header and list hold addresses on
-     purpose: a recipient count that looks outside the composer sees them. -->
+     open, chips=N, twoComposers, upload=3s|fail (default: done in 200 ms).
+     The header and list hold addresses on purpose: a recipient count that
+     looks outside the composer sees them. window.__m3x8 records writes,
+     uploads and send clicks for the harness. -->
 <header><span class="account">owner@example.test</span> <span>Inbox (3)</span></header>
 <nav>
   <div role="button" aria-label="Compose" id="compose">Compose</div>
@@ -37,7 +39,39 @@ function composer() {
     <div class="bar"><div role="button" aria-label="Send" class="send">Send</div>
       <button type="button" class="draft">Save draft</button></div>`;
   document.getElementById('main').append(s);
+  wire(s);
   return s;
+}
+// A write is the first input after the field gains focus.
+function wire(s) {
+  for (const [el, key] of [[s.querySelector('[aria-label=Subject]'), 'subjectWrites'], [s.querySelector('[contenteditable]'), 'bodyWrites']]) {
+    let armed = false;
+    el.addEventListener('focus', () => { armed = true; });
+    el.addEventListener('input', () => { if (armed) { window.__m3x8[key]++; armed = false; } });
+  }
+  s.querySelector('.file').addEventListener('change', e => {
+    for (const f of e.target.files) upload(s, f.name);
+    e.target.value = '';
+  });
+  s.querySelector('.draft').addEventListener('click', () => setTimeout(() => {
+    const t = document.createElement('span');
+    t.className = 'saved';
+    t.textContent = 'Draft saved';
+    s.querySelector('.bar').append(t);
+  }, 300));
+}
+function upload(s, name) {
+  window.__m3x8.uploads.push(name);
+  const row = document.createElement('div');
+  row.className = 'att';
+  row.innerHTML = '<span class="name"></span> <span class="st">Uploading</span> <progress></progress>';
+  row.querySelector('.name').textContent = name;
+  s.querySelector('.atts').append(row);
+  const mode = q.get('upload') || 'now';
+  setTimeout(() => {
+    row.querySelector('progress').remove();
+    row.querySelector('.st').textContent = mode === 'fail' ? 'Upload failed' : 'Uploaded';
+  }, mode === '3s' ? 3000 : 200);
 }
 function addChips(s, n) {
   for (let i = 1; i <= n; i++) {

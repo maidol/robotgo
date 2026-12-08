@@ -1,7 +1,8 @@
 // Copyright (c) 2016-2026 AtomAI, All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
 import { cases } from './cases.mjs';
@@ -18,14 +19,19 @@ for (const c of cases) {
     const url = `http://${host}:${browser.port}/fixtures/${c.fixture}${c.query ? '?' + c.query : ''}`;
     const tab = await browser.openPage(url);
     const ego = fakeEgo({ spaceId: SPACE, ownership: c.ownership ?? 'agent', tabs: [tab], tamper: c.tamper });
+    // fixture() reads window.__m3x8; leftovers() lists template temp dirs.
+    const ctx = {
+      calls: ego.calls,
+      fixture: async () => (await tab.page.cdp('Runtime.evaluate', { expression: 'window.__m3x8', returnByValue: true })).result.value,
+      leftovers: () => readdirSync(join(browser.dir, 'tmp')).filter(n => n.startsWith('m3x8-')),
+    };
     try {
-      const run = await runTemplate({ spaceId: SPACE, ...c.params }, browser.dir);
-      assert.equal(run.hits.length, 1, `want exactly one M3X8_RESULT line, got:\n${run.lines.join('\n')}`);
-      assert.deepStrictEqual(run.result, c.expect);
-      if (c.check) {
-        const verdict = await c.check({ calls: ego.calls, page: tab.page, browser });
-        assert.equal(verdict, true);
+      for (const [i, r] of (c.runs ?? [{ params: c.params, expect: c.expect }]).entries()) {
+        const run = await runTemplate({ spaceId: SPACE, ...r.params }, browser.dir);
+        assert.equal(run.hits.length, 1, `run ${i + 1}: want exactly one M3X8_RESULT line, got:\n${run.lines.join('\n')}`);
+        assert.deepStrictEqual(run.result, r.expect, `run ${i + 1}`);
       }
+      if (c.check) assert.deepStrictEqual(await c.check(ctx), c.checkExpect ?? true);
     } finally {
       ego.restore();
       await browser.closePage(tab);

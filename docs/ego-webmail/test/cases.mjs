@@ -7,9 +7,25 @@
 //
 // Fields: id, title, fixture (file under fixtures/), query, host (defaults to
 // mail.example.test), params (spaceId is added by the runner), ownership,
-// tamper, expect (whole object), check(ctx) for extra page-side assertions.
+// tamper, expect (whole object); or runs: [{params, expect}] for several runs
+// on one page. check(ctx) returns a value compared with checkExpect (default
+// true); ctx has calls, fixture() (window.__m3x8) and leftovers().
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+
+// att builds a template attachment; badSha corrupts the checksum.
+function att(name, text, badSha = false) {
+  const data = Buffer.from(text);
+  const sha256 = badSha ? '0'.repeat(64) : createHash('sha256').update(data).digest('hex');
+  return { name, gzb64: gzipSync(data).toString('base64'), sha256 };
+}
 
 const generic = { provider: 'generic', loggedIn: true };
+const SUBJECT = 'Weekly notes';
+const BODY = 'Line one\nLine two';
+const composed = (extra) => ({
+  ...generic, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length, attachments: [], ...extra,
+});
 const loggedOut = {
   provider: 'generic', loggedIn: false, composeOpen: false,
   recipientCount: 0, subjectLength: 0, bodyLength: 0, attachments: [],
@@ -58,10 +74,76 @@ export const cases = [
     },
   },
   {
+    id: '#4', title: 'compose opens the composer, writes, waits out a 3 s upload, saves the draft',
+    fixture: 'generic.html', query: 'upload=3s',
+    params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')] },
+    expect: {
+      ok: true, action: 'compose', opened: true, wrote: { subject: true, body: true },
+      uploadedNow: ['a.md'], draftSaved: true, probe: composed({ attachments: [{ name: 'a.md', uploaded: true }] }),
+    },
+    check: async ctx => ({ ...(await ctx.fixture()), leftovers: ctx.leftovers() }),
+    checkExpect: { subjectWrites: 1, bodyWrites: 1, uploads: ['a.md'], sendClicks: 0, leftovers: [] },
+  },
+  {
+    id: '#5', title: 'compose reuses an open composer and keeps its address chips',
+    fixture: 'generic.html', query: 'open&chips=2',
+    params: { action: 'compose', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+      uploadedNow: [], draftSaved: true, probe: composed({ recipientCount: 2 }),
+    },
+  },
+  {
+    id: '#6', title: 'a failed upload stops compose and removes the temp files',
+    fixture: 'generic.html', query: 'open&upload=fail',
+    params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')] },
+    expect: { ok: false, action: 'compose', error: 'attachment_failed', name: 'a.md', reason: 'upload_error' },
+    check: async ctx => ({ sendClicks: (await ctx.fixture()).sendClicks, leftovers: ctx.leftovers() }),
+    checkExpect: { sendClicks: 0, leftovers: [] },
+  },
+  {
+    id: '#7', title: 'a checksum mismatch stops compose before anything is written',
+    fixture: 'generic.html', query: 'open',
+    params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n', true)] },
+    expect: { ok: false, action: 'compose', error: 'attachment_failed', name: 'a.md', reason: 'sha256' },
+    check: async ctx => ({ ...(await ctx.fixture()), leftovers: ctx.leftovers() }),
+    checkExpect: { subjectWrites: 0, bodyWrites: 0, uploads: [], sendClicks: 0, leftovers: [] },
+  },
+  {
+    id: '#22', title: 'compose in batches: a second run uploads only the new file and rewrites nothing',
+    fixture: 'generic.html', query: 'open',
+    runs: [
+      {
+        params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')] },
+        expect: {
+          ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+          uploadedNow: ['a.md'], draftSaved: true, probe: composed({ attachments: [{ name: 'a.md', uploaded: true }] }),
+        },
+      },
+      {
+        params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('b.md', '# b\n')] },
+        expect: {
+          ok: true, action: 'compose', opened: false, wrote: { subject: false, body: false },
+          uploadedNow: ['b.md'], draftSaved: true, probe: composed({ attachments: [{ name: 'b.md', uploaded: true }] }),
+        },
+      },
+      {
+        params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('b.md', '# b\n')], saveDraft: false },
+        expect: {
+          ok: true, action: 'compose', opened: false, wrote: { subject: false, body: false },
+          uploadedNow: [], draftSaved: false, probe: composed({ attachments: [{ name: 'b.md', uploaded: true }] }),
+        },
+      },
+    ],
+    check: async ctx => ({ ...(await ctx.fixture()), leftovers: ctx.leftovers() }),
+    checkExpect: { subjectWrites: 1, bodyWrites: 1, uploads: ['a.md', 'b.md'], sendClicks: 0, leftovers: [] },
+  },
+  {
     id: '#15', title: 'a space the user controls is refused without touching the page',
     fixture: 'generic.html', ownership: 'user', params: { action: 'probe' },
     expect: { ok: false, action: 'probe', error: 'user_has_control' },
-    check: ({ calls }) => calls.length === 0 || `page.cdp called: ${calls.join(',')}`,
+    check: ({ calls }) => calls,
+    checkExpect: [],
   },
   {
     id: '#21', title: 'text leaking through a count field is caught by the output whitelist',

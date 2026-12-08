@@ -19,6 +19,12 @@ const PARAMS = {
 };
 // === M3X8 PARAMS END ===
 
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+
 // === M3X8 SITES BEGIN ===
 const SITES = [];
 // === M3X8 SITES END ===
@@ -37,6 +43,7 @@ const WORDS = {
   draft: ['存草稿', '保存草稿', 'Save draft'],
   uploadBusy: ['上传中', 'Uploading'],
   uploadFail: ['上传失败', 'Upload failed'],
+  saved: ['已保存', '保存成功', 'Saved', 'Draft saved'],
 };
 const SITE_KEYS = ['id', 'hosts', 'verified', 'words', 'recipient', 'send', 'editor', 'file', 'signals', 'loggedInHint', 'notes'];
 const STAGES = ['params', 'sites', 'space', 'scan', 'compose', 'upload', 'draft', 'send', 'poll', 'emit'];
@@ -100,10 +107,15 @@ async function inPage(page, fn, arg) {
 }
 
 // m3x8Scan runs inside the page. It returns only counts, lengths, booleans and
-// the attachment names it was given.
+// the attachment names it was given. With a.count it returns how many visible
+// elements carry one of the words in W[a.count]. With a.want it returns the
+// click point of that control, focuses and selects a text control ('subject',
+// 'body'), or returns the file input element itself ('file').
 function m3x8Scan(a) {
   const W = a.words;
   const low = s => String(s ?? '').replace(/[\s ​-‏‪-‮]+/g, '').toLowerCase();
+  const norm = s => String(s ?? '').replace(/\r\n?/g, '\n').replace(/ /g, ' ')
+    .split('\n').map(l => l.trimEnd()).join('\n').trim();
   const nameOf = s => low(s).replace(/[(（].*$/, '').replace(/[:：]$/, '');
   const hit = (s, list) => { const n = nameOf(s); return !!n && list.some(w => low(w) === n); };
   const has = (s, list) => { const n = low(s); return list.some(w => n.includes(low(w))); };
@@ -119,6 +131,13 @@ function m3x8Scan(a) {
     .map(id => (id && document.getElementById(id)?.textContent) || '').join('');
   const BTN = 'button,[role=button],[role=menuitem],input[type=button],input[type=submit]';
   const FIELD = 'input:not([type]),input[type=text],input[type=email],input[type=search],textarea,[role=combobox]';
+  const ownText = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('');
+  const point = el => {
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  };
+  if (a.count) return all(document, '*').filter(e => has(ownText(e), W[a.count]) && shown(e)).length;
 
   // Clickable controls: role + name, then aria-label/title, then visible text.
   function buttons(root, kind) {
@@ -186,19 +205,27 @@ function m3x8Scan(a) {
   }
   const roots = [...new Set(subjects.map(rootFor).filter(Boolean))];
   const pw = all(document, 'input[type=password]').some(shown);
-  const hasCompose = buttons(document, 'compose').length > 0;
+  const entries = buttons(document, 'compose');
+  if (a.want === 'compose') return entries.length ? point(entries[0]) : null;
   const out = {
-    composers: roots.length, loggedIn: !(pw && !hasCompose && !roots.length), hasCompose,
+    composers: roots.length, loggedIn: !(pw && !entries.length && !roots.length), hasCompose: entries.length > 0,
     recipientCount: 0, subjectLength: 0, bodyLength: 0, attachments: [], sendCount: 0, missing: [],
+    subjectMatches: false, bodyMatches: false, hasFile: false,
   };
-  if (roots.length !== 1) return out;
+  if (roots.length !== 1) return a.want ? null : out;
   const root = roots[0];
 
   const subject = subjects.find(s => root.contains(s));
   out.subjectLength = String(subject.value ?? '').length;
+  out.subjectMatches = subject.value === a.subject;
   const editor = editors(root, subjects)[0];
-  if (editor) out.bodyLength = String(editor.text() ?? '').replace(/\r\n?/g, '\n').replace(/ /g, ' ').trim().length;
-  else out.missing.push('body');
+  if (editor) {
+    const text = norm(editor.text());
+    out.bodyLength = text.length;
+    out.bodyMatches = text.includes(norm(a.body));
+  } else out.missing.push('body');
+  const file = all(root, 'input[type=file]')[0] || (a.site?.file?.selector && document.querySelector(a.site.file.selector)) || null;
+  out.hasFile = !!file;
 
   const to = fields(root, 'to').find(e => e !== subject);
   if (to) {
@@ -221,15 +248,23 @@ function m3x8Scan(a) {
   } else out.missing.push('recipient');
 
   for (const name of a.names) {
-    const own = e => [...e.childNodes].some(n => n.nodeType === 3 && n.data.includes(name)) || (e.getAttribute('title') || '').includes(name);
-    const entries = all(root, '*').filter(e => own(e) && shown(e));
-    if (!entries.length) continue;
-    const region = e => e.parentElement?.parentElement || e;
-    const busy = entries.some(e => {
+    const own = e => ownText(e).includes(name) || (e.getAttribute('title') || '').includes(name);
+    const found = all(root, '*').filter(e => own(e) && shown(e));
+    if (!found.length) continue;
+    // The entry's region: climb at most three levels, never into the root and
+    // never into an ancestor that also names another attachment.
+    const others = a.names.filter(n => n !== name);
+    const region = e => {
+      let r = e;
+      for (let i = 0; i < 3 && r.parentElement && r.parentElement !== root &&
+        !others.some(n => r.parentElement.textContent.includes(n)); i++) r = r.parentElement;
+      return r;
+    };
+    const busy = found.some(e => {
       const r = region(e);
       return all(r, 'progress,[role=progressbar]').some(shown) || has(r.textContent, W.uploadBusy);
     });
-    const failed = entries.some(e => has(region(e).textContent, W.uploadFail));
+    const failed = found.some(e => has(region(e).textContent, W.uploadFail));
     out.attachments.push({ name, uploaded: !busy && !failed, failed });
   }
 
@@ -244,11 +279,144 @@ function m3x8Scan(a) {
   }
   out.sendCount = sends.length;
   if (!sends.length) out.missing.push('send');
-  return out;
+  if (!a.want) return out;
+
+  if (a.want === 'file') return file;
+  if (a.want === 'send') return sends.length === 1 ? point(sends[0]) : null;
+  if (a.want === 'draft') { const d = buttons(root, 'draft'); return d.length ? point(d[0]) : null; }
+  if (a.want === 'subject') { subject.focus(); subject.select(); return true; }
+  if (a.want !== 'body' || !editor) return null;
+  if (editor.el.tagName === 'IFRAME') {
+    const d = editor.el.contentDocument;
+    d.body.focus();
+    d.getSelection().selectAllChildren(d.body);
+  } else if (editor.el.tagName === 'TEXTAREA') {
+    editor.el.focus();
+    editor.el.select();
+  } else {
+    editor.el.focus();
+    getSelection().selectAllChildren(editor.el);
+  }
+  return true;
 }
 
-async function scanPage(page, site) {
-  return inPage(page, m3x8Scan, { site, words: wordsFor(site), names: P.attachments.map(x => x.name) });
+const scanArgs = (site, extra) => ({
+  site, words: wordsFor(site), names: P.attachments.map(x => x.name), subject: P.subject, body: P.body, ...extra,
+});
+const scanPage = (page, site, extra) => inPage(page, m3x8Scan, scanArgs(site, extra));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// click sends a trusted left click at a viewport point.
+async function click(page, at) {
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await page.cdp('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 });
+  }
+}
+
+async function press(page, key, code, keyCode, text) {
+  await page.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, ...(text ? { text } : {}) });
+  await page.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode });
+}
+
+// write selects the whole field and replaces it: text by insertText, line
+// breaks by Enter, so the editor builds its own paragraphs.
+async function write(page, site, want, text) {
+  if (await scanPage(page, site, { want }) !== true) throw new Error(want);
+  if (!text) { await press(page, 'Backspace', 'Backspace', 8); return; }
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (i) await press(page, 'Enter', 'Enter', 13, '\r');
+    if (lines[i]) await page.cdp('Input.insertText', { text: lines[i] });
+  }
+}
+
+// waitUpload polls the attachment entry until it shows as uploaded on two
+// checks in a row, shows a failure, or the timeout passes.
+async function waitUpload(page, site, name) {
+  /*M:upload-wait*/
+  let streak = 0;
+  for (let t = 0; t < P.uploadTimeoutSec * 2; t++) {
+    const at = (await scanPage(page, site)).attachments.find(x => x.name === name);
+    if (at?.failed) return 'upload_error';
+    streak = at?.uploaded ? streak + 1 : 0;
+    if (streak >= 2) return true;
+    await sleep(500);
+  }
+  return 'timeout';
+  /*/M*/
+}
+
+// compose can be run again on the same composer: it reuses an open composer,
+// leaves a subject or body that already matches, and skips attachments that
+// are already listed, so attachments too large for one script go in batches.
+async function compose(page, site, provider, scan) {
+  let opened = false;
+  if (!scan.composers) {
+    const at = scan.hasCompose ? await scanPage(page, site, { want: 'compose' }) : null;
+    if (!at) return fail('unsupported', { missing: ['compose'] });
+    await click(page, at);
+    opened = true;
+    for (let i = 0; i < 20 && !scan.composers; i++) { await sleep(250); scan = await scanPage(page, site); }
+    if (!scan.composers) return fail('unsupported', { missing: ['compose'] });
+  }
+  if (scan.composers > 1) return fail('ambiguous', { what: 'composer' });
+  const missing = [...scan.missing.filter(m => m === 'body'), ...(P.attachments.length && !scan.hasFile ? ['file'] : [])];
+  if (missing.length) return fail('unsupported', { missing });
+  if (scan.sendCount > 1) return fail('ambiguous', { what: 'send' });
+
+  const files = [];
+  for (const x of P.attachments) {
+    let data;
+    try { data = gunzipSync(Buffer.from(x.gzb64, 'base64')); } catch { data = null; }
+    if (!data || createHash('sha256').update(data).digest('hex') !== x.sha256) {
+      return fail('attachment_failed', { name: x.name, reason: 'sha256' });
+    }
+    files.push({ name: x.name, data });
+  }
+
+  const wrote = { subject: !scan.subjectMatches, body: !scan.bodyMatches };
+  if (wrote.subject) await write(page, site, 'subject', P.subject);
+  if (wrote.body) await write(page, site, 'body', P.body);
+
+  stage = 'upload';
+  const uploadedNow = [];
+  const dir = files.length ? await mkdtemp(join(tmpdir(), 'm3x8-')) : null;
+  try {
+    for (const f of files) {
+      const now = (await scanPage(page, site)).attachments.find(x => x.name === f.name);
+      if (now?.failed) return fail('attachment_failed', { name: f.name, reason: 'upload_error' });
+      if (now) continue;
+      const path = join(dir, f.name);
+      await writeFile(path, f.data);
+      const input = await page.cdp('Runtime.evaluate', {
+        expression: `(${m3x8Scan.toString()})(${JSON.stringify(scanArgs(site, { want: 'file' }))})`, returnByValue: false,
+      });
+      if (!input?.result?.objectId) return fail('unsupported', { missing: ['file'] });
+      await page.cdp('DOM.setFileInputFiles', { files: [path], objectId: input.result.objectId });
+      uploadedNow.push(f.name);
+      const done = await waitUpload(page, site, f.name);
+      if (done !== true) return fail('attachment_failed', { name: f.name, reason: done });
+    }
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+
+  stage = 'draft';
+  let draftSaved = false;
+  if (P.saveDraft) {
+    const at = await scanPage(page, site, { want: 'draft' });
+    if (!at) draftSaved = 'unavailable';
+    else {
+      const base = await scanPage(page, site, { count: 'saved' });
+      await click(page, at);
+      draftSaved = 'unknown';
+      for (let i = 0; i < 20; i++) {
+        await sleep(500);
+        if (await scanPage(page, site, { count: 'saved' }) > base) { draftSaved = true; break; }
+      }
+    }
+  }
+  return { ok: true, action: 'compose', opened, wrote, uploadedNow, draftSaved, probe: probeOf(await scanPage(page, site), provider) };
 }
 
 function probeOf(scan, provider) {
@@ -287,6 +455,7 @@ async function main() {
     return { ok: true, action: 'probe', probe };
   }
   stage = P.action;
+  if (P.action === 'compose') return compose(page, site, provider, scan);
   throw new Error('not implemented');
 }
 
