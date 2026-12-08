@@ -286,7 +286,10 @@ function m3x8Scan(a) {
   if (editor) {
     const text = norm(editor.text());
     out.bodyLength = text.length;
-    out.bodyMatches = text.includes(norm(a.body));
+    // Editors read an empty paragraph back as extra line breaks (163 turns
+    // each blank line into two), so runs of line breaks compare as one.
+    const flat = s => s.replace(/\n+/g, '\n');
+    out.bodyMatches = flat(text).includes(flat(norm(a.body)));
   } else out.missing.push('body');
   const file = all(root, 'input[type=file]')[0] || (a.site?.file?.selector && document.querySelector(a.site.file.selector)) || null;
   out.hasFile = !!file;

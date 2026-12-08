@@ -291,6 +291,16 @@ export const cases = [
     check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 0,
   },
   {
+    id: '#32', title: 'netease: a body with a blank line matches the editor\'s paragraphs and is sent',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=1&fill&gap',
+    params: { action: 'send', subject: SUBJECT, body: 'Line one\n\nLine two' },
+    expect: {
+      ok: true, action: 'send', sent: true, waitedSec: 1,
+      signals: { success: true, failure: false, dialog: false, composerGone: true },
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 1,
+  },
+  {
     id: '#24', title: 'the same page off the netease hosts is generic, so two send buttons are ambiguous',
     fixture: 'netease.html', query: 'open&chips=1&plainTo', params: { action: 'probe' },
     expect: { ok: false, action: 'probe', error: 'ambiguous', what: 'send' },

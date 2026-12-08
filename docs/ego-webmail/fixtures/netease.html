@@ -28,7 +28,8 @@ iframe.APP-editor-iframe{width:540px;height:320px;border:1px solid #ccc}
      top and bottom toolbar; uploads show 上传中 then 上传完成; a send shows
      发送成功.
      Modes: open, chips=N (to row), cc=N, bcc=N, plainTo, fill (subject and two body
-     lines in place),
+     lines in place), gap (with fill: the lines are <p> paragraphs with an empty
+     one between them, which innerText reads as extra blank lines),
      success=5s (发送成功 after 4.5 s instead of 0.5 s),
      login (sign-in form in a cross-origin iframe, no password field in this
      document). window.__m3x8.sendWhich records which send was clicked. -->
@@ -73,7 +74,7 @@ function composer() {
   d.body.contentEditable = 'true';
   if (q.has('fill')) {
     s.querySelector('.subj').value = 'Weekly notes';
-    d.body.innerHTML = '<div>Line one</div><div>Line two</div>';
+    d.body.innerHTML = q.has('gap') ? '<p>Line one</p><p><br></p><p>Line two</p>' : '<div>Line one</div><div>Line two</div>';
   }
   for (const b of s.querySelectorAll('.send')) {
     b.addEventListener('click', () => {
