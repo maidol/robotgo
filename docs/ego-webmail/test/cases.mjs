@@ -21,6 +21,7 @@ function att(name, text, badSha = false) {
 }
 
 const generic = { provider: 'generic', loggedIn: true };
+const netease = { provider: 'netease', loggedIn: true };
 const SUBJECT = 'Weekly notes';
 const BODY = 'Line one\nLine two';
 const composed = (extra) => ({
@@ -209,6 +210,82 @@ export const cases = [
       signals: { success: false, failure: false, dialog: false, composerGone: false },
     },
     check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 1,
+  },
+  {
+    id: '#28', title: 'send with an attachment name missing from the composer: attachments_mismatch, no click',
+    fixture: 'generic.html', query: 'open&chips=1&fill',
+    params: { action: 'send', subject: SUBJECT, body: BODY, attachments: [{ name: 'a.md' }] },
+    expect: {
+      ok: false, action: 'send', error: 'precheck_failed', reasons: ['attachments_mismatch'], probe: composed({ recipientCount: 1 }),
+    },
+    check: async ctx => (await ctx.fixture()).sendClicks, checkExpect: 0,
+  },
+  {
+    id: '#29', title: 'send while an upload is still running: attachment_not_uploaded, no click',
+    fixture: 'generic.html', query: 'open&chips=1&fill&upload=hang',
+    runs: [
+      {
+        params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')], uploadTimeoutSec: 1 },
+        expect: { ok: false, action: 'compose', error: 'attachment_failed', name: 'a.md', reason: 'timeout' },
+      },
+      {
+        params: { action: 'send', subject: SUBJECT, body: BODY, attachments: [{ name: 'a.md' }] },
+        expect: {
+          ok: false, action: 'send', error: 'precheck_failed', reasons: ['attachment_not_uploaded'],
+          probe: composed({ recipientCount: 1, attachments: [{ name: 'a.md', uploaded: false }] }),
+        },
+      },
+    ],
+    check: async ctx => ({ sendClicks: (await ctx.fixture()).sendClicks, leftovers: ctx.leftovers() }),
+    checkExpect: { sendClicks: 0, leftovers: [] },
+  },
+  {
+    id: '#17', title: 'netease: mail.163.com with site auto picks the overlay and counts address blocks',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=2', params: { action: 'probe' },
+    expect: {
+      ok: true, action: 'probe',
+      probe: { ...netease, composeOpen: true, recipientCount: 2, subjectLength: 0, bodyLength: 0, attachments: [] },
+    },
+  },
+  {
+    id: '#18', title: 'netease: top and bottom send buttons, the top one is clicked once',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=1&fill',
+    params: { action: 'send', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'send', sent: true, waitedSec: 1,
+      signals: { success: true, failure: false, dialog: false, composerGone: true },
+    },
+    check: async ctx => (await ctx.fixture()).sendWhich, checkExpect: ['top'],
+  },
+  {
+    id: '#19', title: 'netease: compose opens through the LI entry and writes the iframe body',
+    fixture: 'netease.html', host: 'mail.163.com',
+    params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')] },
+    expect: {
+      ok: true, action: 'compose', opened: true, wrote: { subject: true, body: true },
+      uploadedNow: ['a.md'], draftSaved: true,
+      probe: {
+        ...netease, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length,
+        attachments: [{ name: 'a.md', uploaded: true }],
+      },
+    },
+    check: async ctx => ({ ...(await ctx.fixture()), leftovers: ctx.leftovers() }),
+    checkExpect: { uploads: ['a.md'], sendClicks: 0, sendWhich: [], leftovers: [] },
+  },
+  {
+    id: '#24', title: 'the same page off the netease hosts is generic, so two send buttons are ambiguous',
+    fixture: 'netease.html', query: 'open&chips=1', params: { action: 'probe' },
+    expect: { ok: false, action: 'probe', error: 'ambiguous', what: 'send' },
+  },
+  {
+    id: '#27', title: 'netease: a sign-in form inside a cross-origin iframe reads loggedIn false',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'login', params: { action: 'probe' },
+    expect: { ok: true, action: 'probe', probe: { ...loggedOut, provider: 'netease' } },
+  },
+  {
+    id: '#27b', title: 'the same sign-in page off the netease hosts has no hint and reads unsupported',
+    fixture: 'netease.html', query: 'login', params: { action: 'probe' },
+    expect: { ok: false, action: 'probe', error: 'unsupported', missing: ['compose'] },
   },
   {
     id: '#15', title: 'a space the user controls is refused without touching the page',

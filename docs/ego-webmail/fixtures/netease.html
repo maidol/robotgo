@@ -1,0 +1,98 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mail 163 fixture</title>
+<style>
+body{font:14px sans-serif;margin:0}
+#top{padding:8px;background:#eee}
+#nav{float:left;width:140px;margin:0;padding:8px;list-style:none}
+#nav li{padding:4px;cursor:pointer}
+#main{margin-left:160px;padding:8px}
+.cmp{border:1px solid #888;padding:8px;width:560px}
+.bar{padding:4px 0}
+[role=button]{display:inline-block;padding:2px 8px;border:1px solid #999;cursor:pointer}
+.row{margin:4px 0}
+.js-component-emailblock{display:inline-block;background:#def;margin:0 2px}
+iframe.APP-editor-iframe{width:540px;height:320px;border:1px solid #ccc}
+#loginDiv iframe{width:360px;height:240px}
+</style></head>
+<body>
+<!-- NetEase-style fixture, written from known behaviour; step 9 aligns it with
+     a read-only structure probe of the real page. Compose entry is an LI;
+     recipients are address blocks with an empty input; the body is an iframe
+     in design mode; a send button sits in both the top and bottom toolbar;
+     uploads show 上传中 then 上传完成; a send shows 发送成功.
+     Modes: open, chips=N, fill (subject and two body lines in place),
+     login (sign-in form in a cross-origin iframe, no password field in this
+     document). window.__m3x8.sendWhich records which send was clicked. -->
+<script>
+const q = new URLSearchParams(location.search);
+window.__m3x8 = { uploads: [], sendClicks: 0, sendWhich: [] };
+if (q.has('login')) {
+  document.body.insertAdjacentHTML('beforeend', '<div id="loginDiv"><h3>邮箱帐号登录</h3></div>');
+  const f = document.createElement('iframe');
+  f.id = 'x-URS-iframe1700000000000';
+  f.src = `http://127.0.0.1:${location.port}/fixtures/login.html`;
+  document.getElementById('loginDiv').append(f);
+} else {
+  document.body.insertAdjacentHTML('beforeend', `
+    <div id="top"><span class="account">owner@163.test</span> <span>收件箱(3)</span></div>
+    <ul id="nav"><li class="js-component-component" id="write"><span class="oz0">写 信</span></li>
+      <li><span>收件箱</span></li><li><span>已发送</span></li></ul>
+    <div id="main"><div class="list">来自 boss@163.test 的周报</div></div>`);
+  document.getElementById('write').addEventListener('click', () => {
+    if (!document.querySelector('.cmp')) composer();
+  });
+  if (q.has('open')) addChips(composer(), Number(q.get('chips') || 0));
+}
+function composer() {
+  const s = document.createElement('section');
+  s.className = 'cmp';
+  s.innerHTML = `
+    <div class="bar top"><div role="button" class="nui-mainBtn send" data-pos="top"><span class="nui-btn-text">发送</span></div>
+      <div role="button" class="draft"><span class="nui-btn-text">存草稿</span></div></div>
+    <div class="row"><label>收件人</label><div class="addr"><input type="text" class="nui-editableAddr-ipt"></div></div>
+    <div class="row"><label>主 题</label><div><input type="text" class="subj"></div></div>
+    <div class="atts"></div><input type="file" class="file" hidden>
+    <iframe class="APP-editor-iframe"></iframe>
+    <div class="bar bottom"><div role="button" class="nui-mainBtn send" data-pos="bottom"><span class="nui-btn-text">发送</span></div></div>`;
+  document.getElementById('main').append(s);
+  const d = s.querySelector('iframe').contentDocument;
+  d.designMode = 'on';
+  if (q.has('fill')) {
+    s.querySelector('.subj').value = 'Weekly notes';
+    d.body.innerHTML = '<div>Line one</div><div>Line two</div>';
+  }
+  for (const b of s.querySelectorAll('.send')) {
+    b.addEventListener('click', () => {
+      window.__m3x8.sendClicks++;
+      window.__m3x8.sendWhich.push(b.dataset.pos);
+      setTimeout(() => {
+        s.remove();
+        document.body.insertAdjacentHTML('beforeend', '<div class="nui-tips" style="position:fixed;top:0">发送成功</div>');
+      }, 500);
+    });
+  }
+  s.querySelector('.draft').addEventListener('click', () => setTimeout(() => {
+    s.querySelector('.bar.top').insertAdjacentHTML('beforeend', '<span class="tip">草稿保存成功</span>');
+  }, 300));
+  s.querySelector('.file').addEventListener('change', e => {
+    for (const f of e.target.files) upload(s, f.name);
+    e.target.value = '';
+  });
+  return s;
+}
+function upload(s, name) {
+  window.__m3x8.uploads.push(name);
+  const row = document.createElement('div');
+  row.innerHTML = '<span class="name"></span> <span class="st">上传中</span>';
+  row.querySelector('.name').textContent = name;
+  s.querySelector('.atts').append(row);
+  setTimeout(() => { row.querySelector('.st').textContent = '上传完成'; }, 200);
+}
+function addChips(s, n) {
+  for (let i = 1; i <= n; i++) {
+    s.querySelector('.addr input').insertAdjacentHTML('beforebegin',
+      `<div class="js-component-emailblock"><span class="nui-addr-name">r${i}</span><span class="nui-addr-email">&lt;r${i}@example.test&gt;</span></div>`);
+  }
+}
+</script>
+</body></html>

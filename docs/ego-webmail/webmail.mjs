@@ -26,7 +26,23 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 // === M3X8 SITES BEGIN ===
-const SITES = [];
+// Overlays add to the generic layer; they never replace it. A selector here
+// is tried first and the generic layer still runs when it finds nothing.
+// loggedInHint.loggedOut: a visible match means the sign-in form is showing
+// (163 puts it in a cross-origin iframe, so no password field is visible).
+const SITES = [
+  {
+    id: 'netease', hosts: ['mail.163.com', 'mail.126.com', 'mail.yeah.net'], verified: 'untested',
+    words: { compose: ['写 信'] },
+    send: { duplicates: 'top-bottom' },
+    signals: { success: ['发送成功'], failure: ['发送失败'], dialog: ['.nui-msgbox'], upload: { busy: ['上传中'], fail: ['上传失败'] } },
+    loggedInHint: { loggedOut: ['iframe[id^="x-URS-iframe"]', 'iframe[src*="dl.reg.163.com"]'] },
+    notes: '收件人是地址块，输入框值为空；发送按钮在上下工具栏各有一个；登录表单在跨域 iframe 中。选择器待第 9 步实测',
+  },
+  { id: 'qq', hosts: ['mail.qq.com', 'wx.mail.qq.com'], verified: 'untested', notes: '正文在 iframe 中' },
+  { id: 'gmail', hosts: ['mail.google.com'], verified: 'untested', notes: '收件人为 chip；发送按钮 aria-label 带快捷键后缀' },
+  { id: 'outlook', hosts: ['outlook.live.com', 'outlook.office.com'], verified: 'untested', notes: '写信在阅读窗格内，可能同时存在多个草稿窗格' },
+];
 // === M3X8 SITES END ===
 
 const DEFAULTS = {
@@ -97,7 +113,12 @@ function pickSite(host) {
 
 function wordsFor(site) {
   const w = structuredClone(WORDS);
-  for (const [k, list] of Object.entries(site?.words ?? {})) w[k] = [...(w[k] ?? []), ...list];
+  const sg = site?.signals ?? {};
+  const add = {
+    ...site?.words, success: sg.success, failure: sg.failure, dialog: sg.dialog,
+    uploadBusy: sg.upload?.busy, uploadFail: sg.upload?.fail,
+  };
+  for (const [k, list] of Object.entries(add)) if (list) w[k] = [...new Set([...(w[k] ?? []), ...list])];
   return w;
 }
 
@@ -214,7 +235,8 @@ function m3x8Scan(a) {
     return base;
   }
   const roots = [...new Set(subjects.map(rootFor).filter(Boolean))];
-  const pw = all(document, 'input[type=password]').some(shown);
+  const hint = a.site?.loggedInHint?.loggedOut;
+  const pw = all(document, 'input[type=password]').some(shown) || !!hint?.length && all(document, hint.join(',')).some(shown);
   const entries = buttons(document, 'compose');
   if (a.want === 'compose') return entries.length ? point(entries[0]) : null;
   const out = {

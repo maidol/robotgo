@@ -13,7 +13,8 @@ main{margin-left:160px;padding:8px}
 <body>
 <!-- Generic webmail fixture: aria-label buttons, contenteditable body,
      role=option address chips. Behaviour comes from ?mode flags:
-     open, chips=N, twoComposers, upload=3s|fail (default: done in 200 ms),
+     open, chips=N, twoComposers, upload=3s|fail|hang (default: done in
+     200 ms; hang never finishes),
      fill (subject and two body lines already in place), twoSend,
      sendResult=fail|dialog|never (default: success), success=5s (success
      after 4.5 s instead of 0.5 s), staleToast (a success notice left over
@@ -93,6 +94,7 @@ function upload(s, name) {
   row.querySelector('.name').textContent = name;
   s.querySelector('.atts').append(row);
   const mode = q.get('upload') || 'now';
+  if (mode === 'hang') return;
   setTimeout(() => {
     row.querySelector('progress').remove();
     row.querySelector('.st').textContent = mode === 'fail' ? 'Upload failed' : 'Uploaded';
