@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mail</title>
+<style>.composer [contenteditable]{min-height:80px;border:1px solid #ccc}</style></head>
+<body>
+<!-- Unknown-site fixture: a composer whose send control carries no name the
+     generic layer knows (an icon with no label), so the template must answer
+     unsupported with missing ['send'] instead of guessing. -->
+<div role="button" aria-label="Compose">Compose</div>
+<section class="composer">
+  <div><span>To</span><input type="text" aria-label="To"></div>
+  <div><input type="text" placeholder="Subject"></div>
+  <div contenteditable="true"></div>
+  <div class="bar"><span class="icon-paper-plane" role="button"></span></div>
+</section>
+</body></html>

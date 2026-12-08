@@ -10,8 +10,37 @@
 // tamper, expect (whole object), check(ctx) for extra page-side assertions.
 
 const generic = { provider: 'generic', loggedIn: true };
+const loggedOut = {
+  provider: 'generic', loggedIn: false, composeOpen: false,
+  recipientCount: 0, subjectLength: 0, bodyLength: 0, attachments: [],
+};
 
 export const cases = [
+  {
+    id: '#1', title: 'probe on a sign-in page reports loggedIn false',
+    fixture: 'login.html', params: { action: 'probe' },
+    expect: { ok: true, action: 'probe', probe: loggedOut },
+  },
+  {
+    id: '#2a', title: 'compose refuses when not logged in',
+    fixture: 'login.html', params: { action: 'compose', subject: 's', body: 'b' },
+    expect: { ok: false, action: 'compose', error: 'not_logged_in', probe: loggedOut },
+  },
+  {
+    id: '#2b', title: 'send refuses when not logged in',
+    fixture: 'login.html', params: { action: 'send', subject: 's', body: 'b' },
+    expect: { ok: false, action: 'send', error: 'not_logged_in', probe: loggedOut },
+  },
+  {
+    id: '#14', title: 'two composers are ambiguous',
+    fixture: 'generic.html', query: 'twoComposers', params: { action: 'probe' },
+    expect: { ok: false, action: 'probe', error: 'ambiguous', what: 'composer' },
+  },
+  {
+    id: '#16', title: 'a composer without a recognisable send control is unsupported',
+    fixture: 'unknown.html', params: { action: 'probe' },
+    expect: { ok: false, action: 'probe', error: 'unsupported', missing: ['send'] },
+  },
   {
     id: '#3', title: 'probe with no composer open',
     fixture: 'generic.html', params: { action: 'probe' },
