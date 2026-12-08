@@ -248,11 +248,11 @@ export const cases = [
     },
   },
   {
-    id: '#18', title: 'netease: top and bottom send buttons, the top one is clicked once',
-    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=1&fill',
+    id: '#18', title: 'netease: top and bottom send buttons, the top one is clicked once, success after 4.5 s',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=1&fill&success=5s',
     params: { action: 'send', subject: SUBJECT, body: BODY },
     expect: {
-      ok: true, action: 'send', sent: true, waitedSec: 1,
+      ok: true, action: 'send', sent: true, waitedSec: 5,
       signals: { success: true, failure: false, dialog: false, composerGone: true },
     },
     check: async ctx => (await ctx.fixture()).sendWhich, checkExpect: ['top'],

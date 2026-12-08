@@ -21,6 +21,7 @@ iframe.APP-editor-iframe{width:540px;height:320px;border:1px solid #ccc}
      in design mode; a send button sits in both the top and bottom toolbar;
      uploads show 上传中 then 上传完成; a send shows 发送成功.
      Modes: open, chips=N, fill (subject and two body lines in place),
+     success=5s (发送成功 after 4.5 s instead of 0.5 s),
      login (sign-in form in a cross-origin iframe, no password field in this
      document). window.__m3x8.sendWhich records which send was clicked. -->
 <script>
@@ -68,7 +69,7 @@ function composer() {
       setTimeout(() => {
         s.remove();
         document.body.insertAdjacentHTML('beforeend', '<div class="nui-tips" style="position:fixed;top:0">发送成功</div>');
-      }, 500);
+      }, q.get('success') === '5s' ? 4500 : 500);
     });
   }
   s.querySelector('.draft').addEventListener('click', () => setTimeout(() => {
