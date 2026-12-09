@@ -99,6 +99,9 @@ func jobView(j nativeJob) map[string]any {
 		body["stdout"], body["stderr"] = r.Stdout, r.Stderr
 		body["stdout_truncated"], body["stderr_truncated"] = r.StdoutTruncated, r.StderrTruncated
 		body["artifacts_incomplete"] = r.artifactsIncomplete
+		if j.Status == "not_started" && r.NotStartedReason != "" {
+			body["not_started_reason"] = r.NotStartedReason
+		}
 		artifacts := make([]map[string]any, 0, len(r.artifacts))
 		for i, a := range r.artifacts {
 			artifacts = append(artifacts, map[string]any{"artifact_id": i, "name": a.name, "size": len(a.data), "sha256": a.sum})

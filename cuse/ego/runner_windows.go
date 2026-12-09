@@ -59,6 +59,9 @@ func runBridgeProcess(ctx context.Context, exe string, args []string, dir string
 	cmd.Stdout, cmd.Stderr = capture.writer(&capture.stdout), capture.writer(&capture.stderr)
 	// Run is Start then Wait; the split only marks when the process existed.
 	err = cmd.Start()
+	if err != nil && ctx.Err() == nil {
+		return bridgeRecord{}, launchError{reason: launchFailure(err)}
+	}
 	if err == nil {
 		stageSinkFrom(ctx).spawned(time.Now())
 		err = cmd.Wait()

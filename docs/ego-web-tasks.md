@@ -56,3 +56,4 @@
 3. 要把本机文件带到 Windows：先 gzip 再 base64，嵌进脚本源码；在脚本里校验 SHA-256，通过后再写入 Windows 临时目录。任务结束后删掉这个目录。
 4. 等 `ego_script_start` 起的脚本跑完：直接调 `ego_script_status` 查，没完成就再调一次，不要用 `sleep` 等。`ego_script_status` 已放行；`sleep` 每次都要过权限检查，单独一条 `sleep` 还会被拦下。
 5. `ego_script_start` 的 `request_id` 和 `webmail` 的 `--request-id` 在 Ego 那边跨会话保留：同一个 id 换了参数会报 `request ID already used with different parameters`，参数相同则只拿回上一次的结果。每个 id 都带上本次会话独有的后缀（例如开工时的月日时分 `1209-1450`），不要用 `robotgo-mail-takeover-1` 这类往轮可能用过的名字。
+6. Ego 调用失败时先看原因：`ego_tabs` 看 `detail`，脚本看 `not_started_reason`（`webmail`、`ego-run` 的结果行里也有）。`cli_missing`：robotgo-mcp 找不到 Ego 程序（Ego 升级或换了位置），请用户重启 Windows 上的 robotgo-mcp，再用 `/mcp` 重连；`cli_start_failed`：程序在但启动不了，把原因报给用户；`verify_exit`、`verify_failed`：请用户确认 Ego 在运行。原因照抄给用户，不要自己猜；用户没让你做时，不要自己操作 Windows 桌面去启动程序。

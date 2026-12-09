@@ -133,6 +133,9 @@ func egoRunHead(key string, body map[string]any) string {
 	if body["result_available"] == false {
 		head += " result_available=false"
 	}
+	if reason, _ := body["not_started_reason"].(string); reason != "" {
+		head += " not_started_reason=" + reason
+	}
 	return head
 }
 

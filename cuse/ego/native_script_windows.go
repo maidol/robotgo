@@ -22,7 +22,7 @@ import (
 func runWindowsNativeScript(ctx context.Context, cli, dir string) nativeExecution {
 	volume := filepath.VolumeName(dir)
 	if len(volume) != 2 || volume[1] != ':' || !filepath.IsAbs(dir) {
-		return nativeExecution{Status: "not_started"}
+		return nativeExecution{Status: "not_started", NotStartedReason: "invalid_path"}
 	}
 	module := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filepath.Join(dir, "run.mjs"))}
 	return launchNativeScript(ctx, cli, []string{"nodejs", "-e", "await import(" + strconv.Quote(module.String()) + ");"}, dir)

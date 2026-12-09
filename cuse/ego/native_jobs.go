@@ -337,7 +337,7 @@ func (m *nativeJobs) start(owner, requestID, source string, seconds int) (native
 func (m *nativeJobs) execute(ctx context.Context, job nativeJob, source string, done chan<- struct{}) {
 	defer close(done)
 	defer job.stop()
-	out := nativeExecution{Status: "not_started"}
+	out := nativeExecution{Status: "not_started", NotStartedReason: "canceled"}
 	m.mu.Lock()
 	if ctx.Err() == nil {
 		// Never call the runner until the launch intent is durable. After a

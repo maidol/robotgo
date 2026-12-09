@@ -16,6 +16,7 @@ import (
 	_ "embed"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,8 +30,11 @@ type nativeExecution struct {
 	Status, Stdout, Stderr           string
 	StdoutTruncated, StderrTruncated bool
 	ExitCode                         *int
-	artifacts                        []nativeArtifact
-	artifactsIncomplete              bool
+	// NotStartedReason is set only with Status not_started: a fixed word,
+	// never a path or an error text.
+	NotStartedReason    string
+	artifacts           []nativeArtifact
+	artifactsIncomplete bool
 }
 
 type nativeCapture struct {
@@ -50,9 +54,28 @@ func (c *nativeCapture) Write(p []byte) (int, error) {
 
 const nativeExitedLine = "RobotGo: the script called process.exit while loading."
 
+// launchFailure names why a process could not be started: a fixed word,
+// never a path or an error text (either can hold the Windows user name).
+func launchFailure(err error) string {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+		return "cli_missing"
+	}
+	return "cli_start_failed"
+}
+
+// launchError is a bridge process that could not be started. It still
+// matches errBridgeExit, so the stage log and callers see what they saw before.
+type launchError struct{ reason string }
+
+func (e launchError) Error() string { return "ego: bridge process did not start: " + e.reason }
+func (e launchError) Unwrap() error { return errBridgeExit }
+
 func launchNativeScript(ctx context.Context, exe string, args []string, dir string) nativeExecution {
-	if !filepath.IsAbs(exe) || !filepath.IsAbs(dir) || ctx.Err() != nil {
-		return nativeExecution{Status: "not_started"}
+	if !filepath.IsAbs(exe) || !filepath.IsAbs(dir) {
+		return nativeExecution{Status: "not_started", NotStartedReason: "invalid_path"}
+	}
+	if ctx.Err() != nil {
+		return nativeExecution{Status: "not_started", NotStartedReason: "canceled"}
 	}
 	var stdout, stderr nativeCapture
 	cmd := exec.CommandContext(ctx, exe, args...)
@@ -66,7 +89,7 @@ func launchNativeScript(ctx context.Context, exe string, args []string, dir stri
 	cmd.WaitDelay = time.Second
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
-		return nativeExecution{Status: "not_started"}
+		return nativeExecution{Status: "not_started", NotStartedReason: launchFailure(err)}
 	}
 	waitErr := cmd.Wait()
 	out := nativeExecution{Status: "outcome_unknown", Stdout: stdout.buf.String(), Stderr: stderr.buf.String(),

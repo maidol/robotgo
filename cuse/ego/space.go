@@ -51,6 +51,20 @@ type spaceDetail string
 
 func (e spaceDetail) Error() string { return string(e) }
 
+// verifyFailure names why verify did not confirm the Space: a launch
+// failure's own word, verify_exit when the bridge ran but did not exit
+// cleanly or ran out of time, otherwise verify_failed.
+func verifyFailure(err error) string {
+	var launch launchError
+	switch {
+	case errors.As(err, &launch):
+		return launch.reason
+	case errors.Is(err, errBridgeExit), errors.Is(err, context.DeadlineExceeded):
+		return "verify_exit"
+	}
+	return "verify_failed"
+}
+
 // detailOf returns the fixed detail carried by err, or "other".
 func detailOf(err error) string {
 	var d spaceDetail
@@ -318,7 +332,7 @@ func (s *DedicatedSpace) initialize(ctx context.Context, root *os.Root, temporar
 		reply, err, sink := s.runTraced(ctx, spacePacket{SpaceRequest: SpaceRequest{Op: "verify"}, spaceIdentity: existing})
 		recordStages(s.guard, "verify", 1, sink)
 		if err != nil || ctx.Err() != nil || reply.Status != "ok" {
-			return spaceDetail("verify_failed")
+			return spaceDetail(verifyFailure(err))
 		}
 		if spaceAbsent(reply) {
 			return errSpaceAbsent
