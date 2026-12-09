@@ -44,7 +44,14 @@ node docs/ego-webmail/pack.mjs --action compose --space 18 \
 - 单份源码超过 64 KiB（65 536 字节）时，按文件把附件贪心地分批，依次输出 `compose-1.mjs`、`compose-2.mjs`；
 - 在 stdout 上每份源码打印一行：`compose-1.mjs <字节数> bytes: guide.md`。
 
-逐份运行即可。compose 可以重复运行：它会复用已经打开的写信窗口，主题和正文已经一致的不重写，附件区里已有同名文件的不重传。
+逐份用 `robotgo-mcp ego-run <文件>` 提交（用法见仓库 README 的 Ego 一节），不要把源码抄进 `ego_script_start` 的参数。compose 可以重复运行：它会复用已经打开的写信窗口，主题和正文已经一致的不重写，附件区里已有同名文件的不重传。
+
+```
+node docs/ego-webmail/pack.mjs --action probe --space 18 --out out/
+robotgo-mcp ego-run out/probe-1.mjs
+robotgo-mcp ego-run out/compose-1.mjs
+robotgo-mcp ego-run --confirmed out/send-1.mjs   # 只在用户确认发送之后
+```
 
 退出码：
 

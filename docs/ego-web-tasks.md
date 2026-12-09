@@ -29,10 +29,10 @@
 
 ## 4. 发网页邮件
 
-1. **先用模板，不要现场写脚本。** 模板是 `docs/ego-webmail/webmail.mjs`，说明见 `docs/ego-webmail/README.md`。整份文件作为 `ego_script` 源码提交，只改 PARAMS 块；结果是 `stderr` 里的一行 `M3X8_RESULT {json}`。
-2. **顺序固定：先 `probe`，再 `compose`，最后 `send`。** 发送前要不要再问用户，按第 1 节第 1 条：任务原文已经授权发送的，不再问；没写明的，发送前确认一次。
+1. **先用模板，不要现场写脚本。** 模板是 `docs/ego-webmail/webmail.mjs`，说明见 `docs/ego-webmail/README.md`。用 `docs/ego-webmail/pack.mjs` 生成源码文件，再用 `robotgo-mcp ego-run <文件>` 提交；**不要把源码抄进 `ego_script_start` 的参数**，抄写会出错。结果是输出里 `--- stderr ---` 下面的一行 `M3X8_RESULT {json}`。
+2. **顺序固定：先 `probe`，再 `compose`，最后 `send`。** 发送前要不要再问用户，按第 1 节第 1 条：任务原文已经授权发送的，不再问；没写明的，发送前确认一次。`send` 的源码要加 `--confirmed` 才会提交，只有满足前一句之后才能加。
    - `probe` 看登录状态、写信窗口、收件人数等。
-   - `compose` 写主题、正文，传附件，存草稿，不发送。带附件时用 `docs/ego-webmail/pack.mjs` 生成源码，它会编码附件，超过 64 KiB 时拆成 `compose-1.mjs`、`compose-2.mjs` 等，依次运行即可。
+   - `compose` 写主题、正文，传附件，存草稿，不发送。带附件时 `pack.mjs` 会编码附件，超过 64 KiB 时拆成 `compose-1.mjs`、`compose-2.mjs` 等，依次用 `ego-run` 提交即可。
    - `send` 的参数要列出全部附件名。
 3. **收件人由用户填写**（第 3 节）。`probe` 只报告 `recipientCount`。
 4. **`send` 只发一次。** 返回 `sent:'unknown'` 时不要重发，按本规程第 5 节第 4 条办。返回 `precheck_failed` 时，按 `reasons` 修正后重新 `compose`。

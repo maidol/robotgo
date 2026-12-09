@@ -409,6 +409,12 @@ func (dryRunDriver) Scroll(int, string) error       { return nil }
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "ego-run" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := runEgoRun(ctx, args[1:], os.Stdin, os.Stdout, os.Stderr, egoRunEnv{Getenv: os.Getenv, ReadFile: os.ReadFile})
+		stop()
+		os.Exit(code)
+	}
 	if len(args) > 0 && args[0] == "ego-script-recovery" {
 		os.Exit(runEgoScriptRecovery(args[1:], os.Stdout, os.Stderr, completeDependencies(Dependencies{})))
 	}

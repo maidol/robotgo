@@ -886,6 +886,34 @@ connections to the same URL, not two servers or ports.
   regular files, up to 32 MiB total. Decode `data_base64` in each chunk, advance
   with `next_offset` until `eof`, and compare the returned size and SHA-256.
 
+To submit a script **file** instead of pasting its source into
+`ego_script_start`, use the client subcommand `robotgo-mcp ego-run` on the
+machine that reaches the MCP URL (for example through the 7788 tunnel). It
+reads the file, starts the task, polls until it ends and prints the result,
+so a large source is never copied by hand:
+
+```sh
+CGO_ENABLED=0 go build -tags x11 -o robotgo-mcp ./cmd/robotgo-mcp
+export ROBOTGO_EGO_SCRIPT_TOKEN=...   # the script bearer; never on the command line
+./robotgo-mcp ego-run --request-id mail-probe-1 out/probe-1.mjs
+```
+
+- The bearer is read only from `ROBOTGO_EGO_SCRIPT_TOKEN` and sent only in the
+  `Authorization` header. `--url` defaults to `http://127.0.0.1:7788/mcp`;
+  `-` reads the source from stdin; `--timeout-seconds` is passed through.
+- Before starting it prints `request_id=<id>` on stderr (generated when
+  `--request-id` is omitted). Rerun with the same `--request-id` to read the
+  same task again; never use a new id for the same operation.
+- stdout: `state=<state> exit_code=<n|unknown> request_id=<id> job_id=<id>`,
+  one `artifact <id> <name> <size> bytes sha256=<hex>` line per artifact, then
+  `--- stdout ---` and `--- stderr ---` with the task output.
+- Exit code: 0 succeeded; 1 failed or not started; 2 nothing was sent (bad
+  arguments, source over 64 KiB, no token, endpoint unreachable or 401);
+  3 outcome unknown, including Ctrl-C, which only stops waiting and never
+  cancels the task.
+- A webmail source whose PARAMS block sets `action` to `send` is refused
+  unless `--confirmed` is given. Add it only after the user confirmed the send.
+
 Every successful `ego_script_start`, `ego_script_status` and `ego_script_cancel`
 response includes a boolean `slot_held`: whether this task still blocks a new
 key. It is `true` for `starting`, `running` and `stopping` (a cancel receipt is
