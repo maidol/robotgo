@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-vgo/robotgo/cuse/ego"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -217,7 +218,10 @@ func egoRunSubmit(ctx context.Context, session *mcp.ClientSession, env egoRunEnv
 	body, err := egoRunCall(ctx, session, "ego_script_start", startArgs)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: start: %s\n", who, egoRunScrub(err, token))
-		fmt.Fprintf(stderr, "%s: to read this task, rerun with --request-id %s; do not use a new id\n", who, rerun)
+		// A retired key will never be readable again; rerunning it cannot help.
+		if !strings.Contains(err.Error(), ego.ErrNativeRetired.Error()) {
+			fmt.Fprintf(stderr, "%s: to read this task, rerun with --request-id %s; do not use a new id\n", who, rerun)
+		}
 		return nil, egoRunUnknown
 	}
 	job, _ := body["job_id"].(string)

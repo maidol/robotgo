@@ -114,21 +114,27 @@ func ApplyAdministratorNativeRecovery(journal nativeRecoveryJournal, jobID, oper
 
 // restoreNativeJournal runs before admission, under the exclusive journal handle.
 func restoreNativeJournal(journal nativeRecoveryJournal, logRecovery func(jobID, decision, reason string)) (map[string]nativeJobRecord, error) {
+	jobs, _, err := restoreNativeJournalState(journal, logRecovery)
+	return jobs, err
+}
+
+// restoreNativeJournalState also returns the keys a rotation retired.
+func restoreNativeJournalState(journal nativeRecoveryJournal, logRecovery func(jobID, decision, reason string)) (map[string]nativeJobRecord, map[nativeKey]struct{}, error) {
 	if _, err := journal.Seek(0, io.SeekStart); err != nil {
-		return nil, errNativeJournal
+		return nil, nil, errNativeJournal
 	}
-	jobs, err := readNativeJobRecords(journal)
+	jobs, retired, err := readNativeJournal(journal)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := journal.Seek(0, io.SeekEnd); err != nil {
-		return nil, errNativeJournal
+		return nil, nil, errNativeJournal
 	}
 	// Flush any recovery already present before using it to admit new work.
 	for _, job := range jobs {
 		if job.fenceReleased {
 			if journal.Sync() != nil {
-				return nil, errNativeJournal
+				return nil, nil, errNativeJournal
 			}
 			break
 		}
@@ -142,7 +148,7 @@ func restoreNativeJournal(journal nativeRecoveryJournal, logRecovery func(jobID,
 			reason = "dispatch_may_have_started"
 		} else if job.LaunchTracked {
 			if writeNativeRecovery(journal, nativeStartupRecoveryType, job, nativeRecoveryProof{}) != nil || journal.Sync() != nil {
-				return nil, errNativeJournal
+				return nil, nil, errNativeJournal
 			}
 			job.fenceReleased = true
 			jobs[id] = job
@@ -152,7 +158,7 @@ func restoreNativeJournal(journal nativeRecoveryJournal, logRecovery func(jobID,
 			logRecovery(id, decision, reason)
 		}
 	}
-	return jobs, nil
+	return jobs, retired, nil
 }
 
 func writeNativeRecovery(w io.Writer, kind string, job nativeJobRecord, proof nativeRecoveryProof) error {

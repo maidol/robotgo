@@ -26,7 +26,7 @@ import (
 // Close cancels the waiter and waits before the caller releases those handles.
 // Results stay readable in memory for resultTTL after a task finishes.
 func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File, workspace string, resultTTL time.Duration, ready func() bool, logRecovery func(jobID, decision, reason string)) (*NativeService, func(), error) {
-	records, err := restoreNativeJournal(journal, logRecovery)
+	records, retired, err := restoreNativeJournalState(journal, logRecovery)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -34,7 +34,7 @@ func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File,
 	m := restoreNativeJobs(ctx, records, func(ctx context.Context, _, source string) nativeExecution {
 		return runNativeWorkspace(ctx, cli, workspace, source, ready)
 	})
-	m.ready, m.journal, m.resultTTL = ready, journal, resultTTL
+	m.ready, m.journal, m.resultTTL, m.retired = ready, journal, resultTTL, retired
 	return &NativeService{jobs: m}, func() {
 		cancel()
 		m.mu.Lock()

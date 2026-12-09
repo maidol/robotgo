@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-vgo/robotgo/cuse/ego"
 	"github.com/go-vgo/robotgo/cuse/guard"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -43,12 +44,16 @@ type egoRunFake struct {
 	statuses int
 	cancels  int
 	onStatus func()
+	startErr error
 }
 
 func (f *egoRunFake) Start(owner, key, source string, seconds int) (map[string]any, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys, f.sources, f.timeouts = append(f.keys, key), append(f.sources, source), append(f.timeouts, seconds)
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
 	return map[string]any{"job_id": "job-" + key, "state": "starting", "slot_held": true}, nil
 }
 
@@ -199,6 +204,28 @@ func TestEgoRunSameRequestIDIsReused(t *testing.T) {
 	gen := f.keys[2]
 	if !strings.HasPrefix(gen, "ego-run-") || len(gen) != len("ego-run-")+12 || r.stderr != "robotgo-mcp ego-run: request_id="+gen+"\n" {
 		t.Fatalf("generated key %q, stderr %q", gen, r.stderr)
+	}
+}
+
+func TestEgoRunStartRefusedHints(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"busy", errors.New("native script slot unavailable"),
+			"robotgo-mcp ego-run: request_id=k4\nrobotgo-mcp ego-run: start: native script slot unavailable\nrobotgo-mcp ego-run: to read this task, rerun with --request-id k4; do not use a new id\n"},
+		{"retired", ego.ErrNativeRetired,
+			"robotgo-mcp ego-run: request_id=k4\nrobotgo-mcp ego-run: start: " + ego.ErrNativeRetired.Error() + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &egoRunFake{states: []string{"succeeded"}, startErr: tc.err}
+			url := egoRunServer(t, f)
+			r := egoRunExec(t, t.Context(), url, map[string]string{"s.mjs": "export {};\n"}, egoRunSentinel, nil, "--request-id", "k4", "s.mjs")
+			if r.code != egoRunUnknown || r.stdout != "" || r.stderr != tc.want {
+				t.Fatalf("code=%d stdout=%q stderr=%q, want code 3 and stderr %q", r.code, r.stdout, r.stderr, tc.want)
+			}
+		})
 	}
 }
 

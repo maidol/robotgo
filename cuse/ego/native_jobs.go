@@ -80,6 +80,7 @@ type nativeJobs struct {
 	busy    bool
 	broken  bool
 	ready   func() bool
+	retired map[nativeKey]struct{}
 
 	resultTTL time.Duration
 }
@@ -110,12 +111,17 @@ func openNativeJobs(ctx context.Context, path string, run func(context.Context, 
 }
 
 func loadNativeJobs(ctx context.Context, path string, run func(context.Context, string, string) nativeExecution) (*nativeJobs, error) {
-	records, err := readNativeJobs(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errNativeJournal
+	}
+	defer f.Close()
+	records, retired, err := readNativeJournal(f)
 	if err != nil {
 		return nil, err
 	}
 	m := restoreNativeJobs(ctx, records, run)
-	m.path = path
+	m.path, m.retired = path, retired
 	return m, nil
 }
 
@@ -138,25 +144,40 @@ func readNativeJobs(path string) (map[string]nativeJobRecord, error) {
 }
 
 func readNativeJobRecords(r io.Reader) (map[string]nativeJobRecord, error) {
+	jobs, _, err := readNativeJournal(r)
+	return jobs, err
+}
+
+// readNativeJournal also returns the request keys an earlier rotation retired.
+func readNativeJournal(r io.Reader) (map[string]nativeJobRecord, map[nativeKey]struct{}, error) {
 	jobs := make(map[string]nativeJobRecord)
+	retired := make(map[nativeKey]struct{})
 	reader := bufio.NewReaderSize(r, 4096)
 	for {
 		line, err := reader.ReadSlice('\n')
 		if err == io.EOF && len(line) == 0 {
-			return jobs, nil
+			return jobs, retired, nil
 		}
 		var kind struct{ Type string }
 		if err != nil || json.Unmarshal(line, &kind) != nil {
-			return nil, errNativeJournal
+			return nil, nil, errNativeJournal
+		}
+		if kind.Type == nativeRetiredType {
+			key, ok := parseNativeRetired(line)
+			if !ok || len(jobs) > 0 {
+				return nil, nil, errNativeJournal
+			}
+			retired[key] = struct{}{}
+			continue
 		}
 		if kind.Type == nativeLaunchType {
 			var launch nativeLaunchRecord
 			if json.Unmarshal(line, &launch) != nil {
-				return nil, errNativeJournal
+				return nil, nil, errNativeJournal
 			}
 			job, ok := jobs[launch.TargetJobID]
 			if !ok || !job.fencesSlot() || !job.LaunchTracked || job.launchIntent {
-				return nil, errNativeJournal
+				return nil, nil, errNativeJournal
 			}
 			job.launchIntent = true
 			jobs[job.ID] = job
@@ -164,26 +185,26 @@ func readNativeJobRecords(r io.Reader) (map[string]nativeJobRecord, error) {
 		}
 		if kind.Type != "" {
 			if !replayNativeRecovery(jobs, line) {
-				return nil, errNativeJournal
+				return nil, nil, errNativeJournal
 			}
 			continue
 		}
 		var r nativeJobRecord
 		if json.Unmarshal(line, &r) != nil || r.ID == "" || r.Owner == "" || r.RequestID == "" {
-			return nil, errNativeJournal
+			return nil, nil, errNativeJournal
 		}
 		if old, exists := jobs[r.ID]; exists {
 			if !old.fencesSlot() || !nativeTerminal(r.Status) || old.Owner != r.Owner || old.RequestID != r.RequestID || old.Digest != r.Digest ||
 				old.LaunchTracked != r.LaunchTracked || (old.LaunchTracked && !old.launchIntent && r.Status != "not_started") {
-				return nil, errNativeJournal
+				return nil, nil, errNativeJournal
 			}
 		} else {
-			if r.Status != "starting" || len(jobs) >= nativeJobLimit {
-				return nil, errNativeJournal
+			if _, gone := retired[nativeKeyHash(r.Owner, r.RequestID)]; gone || r.Status != "starting" || len(jobs) >= nativeJobLimit {
+				return nil, nil, errNativeJournal
 			}
 			for _, old := range jobs {
 				if old.fencesSlot() || (old.Owner == r.Owner && old.RequestID == r.RequestID) {
-					return nil, errNativeJournal
+					return nil, nil, errNativeJournal
 				}
 			}
 			r.Status = "outcome_unknown"
@@ -253,6 +274,9 @@ func (m *nativeJobs) start(owner, requestID, source string, seconds int) (native
 			}
 			return job, nil
 		}
+	}
+	if _, gone := m.retired[nativeKeyHash(owner, requestID)]; gone {
+		return nativeJob{}, ErrNativeRetired
 	}
 	if m.broken {
 		return nativeJob{}, errNativeJournal
