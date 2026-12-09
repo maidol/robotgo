@@ -111,7 +111,7 @@ func webmailPack(tmpl string, base webmailParams, paths []string, read func(stri
 	entries := make([]webmailAttachment, len(paths))
 	for i, p := range paths {
 		entries[i].Name = names[i]
-		if base.Action == "send" {
+		if base.Action != "compose" { // probe and send check names; only compose uploads
 			continue
 		}
 		data, err := read(p)
@@ -213,7 +213,7 @@ func runWebmail(ctx context.Context, args []string, stdout, stderr io.Writer, en
 	var attach webmailList
 	flags.Var(&attach, "attach", "attachment file; repeat for more")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *space <= 0 || *timeout < 0 || *timeout > 600 || len(*key) > 120 ||
-		(action == "probe" && (len(attach) > 0 || *subjectFile != "" || *bodyFile != "")) {
+		(action == "probe" && (*subjectFile != "" || *bodyFile != "")) {
 		fmt.Fprintln(stderr, webmailUsage)
 		return egoRunNotSent
 	}

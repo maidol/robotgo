@@ -87,7 +87,7 @@ robotgo-mcp ego-run --confirmed out/send-1.mjs   # 只在用户确认发送之�
   - `sent` 取值为 `true`、`false` 或 `'unknown'`。
   - 结果是 `'unknown'` 时**不要重发**，请用户去“已发送”里核对。
 
-`probe` 对象的字段：`{provider, loggedIn, composeOpen, recipientCount, subjectLength, bodyLength, attachments:[{name, uploaded}]}`。
+`probe` 对象的字段：`{provider, loggedIn, composeOpen, recipientCount, subjectLength, bodyLength, attachments:[{name, uploaded}]}`。`attachments` 只列 PARAMS 里给出的附件名中页面上找得到的那些：单独 `probe` 时要核对附件，就用 `--attach` 列出附件名（只取文件名，不读文件）；不列时它永远是 `[]`，不表示附件丢了。
 
 失败时统一为 `{ok:false, action, error, …}`：
 

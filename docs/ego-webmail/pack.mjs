@@ -52,7 +52,6 @@ function main(argv) {
   if (!o.out) return usage('--out <dir> is required');
   const budget = o.budget === undefined ? 65536 : Number(o.budget);
   if (!Number.isSafeInteger(budget) || budget <= 0) return usage('--budget must be a positive integer');
-  if (action === 'probe' && o.files.length) return usage('probe takes no files');
   const names = o.files.map(f => basename(f));
   if (new Set(names).size !== names.length) return usage('two files share a name');
 
@@ -70,7 +69,7 @@ function main(argv) {
   const size = text => Buffer.byteLength(text);
 
   const entries = o.files.map((f, i) => {
-    if (action === 'send') return { name: names[i] };
+    if (action !== 'compose') return { name: names[i] }; // probe and send check names only
     const data = readFileSync(f);
     return { name: names[i], gzb64: gzipSync(data, { level: 9 }).toString('base64'), sha256: createHash('sha256').update(data).digest('hex') };
   });

@@ -333,4 +333,22 @@ export const cases = [
     },
     expect: { ok: false, action: 'probe', error: 'script_error', stage: 'emit' },
   },
+  {
+    id: '#33', title: 'probe reports only the attachment names it is given',
+    fixture: 'generic.html', query: 'open',
+    runs: [
+      {
+        params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')] },
+        expect: {
+          ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+          uploadedNow: ['a.md'], draftSaved: true, probe: composed({ attachments: [{ name: 'a.md', uploaded: true }] }),
+        },
+      },
+      { params: { action: 'probe' }, expect: { ok: true, action: 'probe', probe: composed() } },
+      {
+        params: { action: 'probe', attachments: [{ name: 'a.md' }, { name: 'b.md' }] },
+        expect: { ok: true, action: 'probe', probe: composed({ attachments: [{ name: 'a.md', uploaded: true }] }) },
+      },
+    ],
+  },
 ];

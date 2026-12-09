@@ -31,7 +31,7 @@
 
 1. **先用模板，不要现场写脚本。** 模板是 `docs/ego-webmail/webmail.mjs`，已编进 `robotgo-mcp`，说明见 `docs/ego-webmail/README.md`。用 `robotgo-mcp webmail probe|compose|send …` 一条命令打包、提交、等结果（要先看源码时才用 `pack.mjs` 加 `robotgo-mcp ego-run <文件>`）；**不要把源码抄进 `ego_script_start` 的参数**，抄写会出错。结果是输出里的一行 `M3X8_RESULT {json}`。
 2. **顺序固定：先 `probe`，再 `compose`，最后 `send`。** 发送前要不要再问用户，按第 1 节第 1 条：任务原文已经授权发送的，不再问；没写明的，发送前确认一次。`send` 要加 `--confirmed` 才会提交（`webmail send` 和 `ego-run` 都是），只有满足前一句之后才能加。
-   - `probe` 看登录状态、写信窗口、收件人数等。
+   - `probe` 看登录状态、写信窗口、收件人数等。要核对附件，`probe` 也用 `--attach` 列出附件名；不列时 `attachments` 永远是 `[]`，不表示附件丢了，不要因此重传。
    - `compose` 写主题、正文，传附件，存草稿，不发送。附件用 `--attach` 逐个列出；超过 64 KiB 时 `webmail` 自动拆成几份依次提交（`pack.mjs` 则拆成 `compose-1.mjs`、`compose-2.mjs` 等，依次用 `ego-run` 提交）。
    - `send` 的参数要列出全部附件名（`webmail send` 同样用 `--attach`，只取文件名）。
 3. **收件人由用户填写**（第 3 节）。`probe` 只报告 `recipientCount`。

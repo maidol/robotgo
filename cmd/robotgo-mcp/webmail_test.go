@@ -157,6 +157,8 @@ func TestWebmailPackMatchesPackMjs(t *testing.T) {
 	}{
 		{"probe", []string{"--action", "probe", "--space", "18", "--site", "netease", "--tab", "收件箱"},
 			webmailParams{Action: "probe", SpaceID: 18, Tab: "收件箱", Site: "netease"}, nil, egoRunMaxSource, 1},
+		{"probe-attach", []string{"--action", "probe", "--space", "18", in("a.md"), in("gone.md")},
+			webmailParams{Action: "probe", SpaceID: 18}, []string{in("a.md"), in("gone.md")}, egoRunMaxSource, 1},
 		{"compose", []string{"--action", "compose", "--space", "18", "--subject-file", in("s.txt"), "--body-file", in("b.txt"), "--site", "auto", in("a.md"), in("n1.bin")},
 			webmailParams{Action: "compose", SpaceID: 18, Site: "auto", Subject: text("s.txt"), Body: text("b.txt")}, []string{in("a.md"), in("n1.bin")}, egoRunMaxSource, 1},
 		{"compose-no-text", []string{"--action", "compose", "--space", "7"},
@@ -301,6 +303,19 @@ func TestWebmailFailedTaskPrintsEverything(t *testing.T) {
 	}
 }
 
+func TestWebmailProbeChecksAttachmentNames(t *testing.T) {
+	f := &egoRunFake{states: []string{"succeeded"}, final: map[string]any{"exit_code": 0, "result_available": true, "stderr": webmailOK + "\n"}}
+	url := egoRunServer(t, f)
+	// The file is never read: probe sends only its name.
+	r := webmailExec(t, t.Context(), url, nil, "probe", "--space", "18", "--attach", "docs/guide.md", "--request-id", "pa")
+	if r.code != egoRunSucceeded || len(f.sources) != 1 || r.stderr != "robotgo-mcp webmail: request_id=pa sources=1\n" {
+		t.Fatalf("code=%d sources=%d stderr=%q", r.code, len(f.sources), r.stderr)
+	}
+	if !strings.Contains(f.sources[0], `const PARAMS = {"action":"probe","spaceId":18,"attachments":[{"name":"guide.md"}]};`) {
+		t.Fatal("probe source does not carry exactly the attachment name")
+	}
+}
+
 func TestWebmailTooLargeIsNotSent(t *testing.T) {
 	f := &egoRunFake{states: []string{"succeeded"}}
 	url := egoRunServer(t, f)
@@ -318,7 +333,7 @@ func TestWebmailUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"reply", "--space", "18"},
 		{"probe"},
-		{"probe", "--space", "18", "--attach", "a.md"},
+		{"probe", "--space", "18", "--subject-file", "s.txt"},
 		{"compose", "--space", "18", "extra"},
 	} {
 		r := webmailExec(t, t.Context(), "http://127.0.0.1:9/mcp", nil, args...)

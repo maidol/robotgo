@@ -799,7 +799,7 @@ export ROBOTGO_EGO_SCRIPT_TOKEN=...   # 脚本 bearer，不要写在命令行参
   --body-file b.txt --attach guide.md --attach notes.md --request-id mail-send-1
 ```
 
-- 选项：`--space`（必填）；`--subject-file`、`--body-file`（去掉末尾一个换行）；可重复的 `--attach`；`--site`、`--tab`；`--request-id`、`--timeout-seconds`、`--url` 与 `ego-run` 相同。`probe` 不带正文和附件；`send` 只打包附件名，并且要列出全部附件。
+- 选项：`--space`（必填）；`--subject-file`、`--body-file`（去掉末尾一个换行）；可重复的 `--attach`；`--site`、`--tab`；`--request-id`、`--timeout-seconds`、`--url` 与 `ego-run` 相同。`probe` 不带正文；`probe` 和 `send` 只打包附件名，不读文件。`probe` 只报告用 `--attach` 列出的附件，不列时 `attachments` 永远为空，这不表示附件丢了；`send` 要列出全部附件。
 - 不带 `--confirmed` 的 `send` 直接拒绝，什么都不发出。只在用户确认发送之后才加。
 - compose 的附件放不进一份 64 KiB 源码时，拆成几份依次提交。发出任何请求之前，stderr 打印 `robotgo-mcp webmail: request_id=<id> sources=<n>`；第 `i` 份的 request_id 是 `<id>-<i>`。输入不变时用同一个 `--request-id` 再跑，取回的是同一批任务；改了正文或附件就是新的一次。
 - stdout 每份两行：`state=<状态> exit_code=<n|unknown> request_id=<id>-<i> job_id=<id>`，然后是 `M3X8_RESULT {json}`。任务没有成功或没有结果行时，改为打印 `ego-run` 的完整输出。遇到失败或 `"ok":false` 就停，不再提交后面的份。

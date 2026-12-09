@@ -932,8 +932,10 @@ would, and prints only the final state and the template's `M3X8_RESULT` line:
 - Options: `--space` (required), `--subject-file` and `--body-file` (one
   trailing newline is dropped), repeatable `--attach`, `--site`, `--tab`, and
   `--request-id`, `--timeout-seconds`, `--url` as for `ego-run`. `probe` takes
-  no text or attachments; `send` packs only the attachment names and must list
-  all of them.
+  no text. `probe` and `send` pack only the attachment names; the files are not
+  read. `probe` reports only the attachments named with `--attach`, so without
+  them its `attachments` list is always empty: that does not mean an upload was
+  lost. `send` must list all of them.
 - `send` is refused, and nothing is sent, unless `--confirmed` is given. Add it
   only after the user confirmed the send.
 - Compose attachments that do not fit in one 64 KiB source are split across
