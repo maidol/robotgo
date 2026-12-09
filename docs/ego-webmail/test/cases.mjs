@@ -351,4 +351,58 @@ export const cases = [
       },
     ],
   },
+  {
+    id: '#34', title: 'netease: 服务器连接错误 on the entry is a failed upload, and send does not click',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=1&fill&upload=connfail',
+    runs: [
+      {
+        params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')] },
+        expect: { ok: false, action: 'compose', error: 'attachment_failed', name: 'a.md', reason: 'upload_error' },
+      },
+      {
+        params: { action: 'send', subject: SUBJECT, body: BODY, attachments: [{ name: 'a.md' }] },
+        expect: {
+          ok: false, action: 'send', error: 'precheck_failed', reasons: ['attachment_not_uploaded'],
+          probe: {
+            ...netease, composeOpen: true, recipientCount: 1, subjectLength: SUBJECT.length, bodyLength: BODY.length,
+            attachments: [{ name: 'a.md', uploaded: false }],
+          },
+        },
+      },
+    ],
+    check: async ctx => ({ sendClicks: (await ctx.fixture()).sendClicks, leftovers: ctx.leftovers() }),
+    checkExpect: { sendClicks: 0, leftovers: [] },
+  },
+  {
+    id: '#35', title: 'netease: a 续传 link beside the entry is a failed upload whatever its text says',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=1&fill&upload=retry',
+    runs: [
+      {
+        params: { action: 'compose', subject: SUBJECT, body: BODY, attachments: [att('a.md', '# a\n')] },
+        expect: { ok: false, action: 'compose', error: 'attachment_failed', name: 'a.md', reason: 'upload_error' },
+      },
+      {
+        params: { action: 'probe', attachments: [{ name: 'a.md' }] },
+        expect: {
+          ok: true, action: 'probe',
+          probe: {
+            ...netease, composeOpen: true, recipientCount: 1, subjectLength: SUBJECT.length, bodyLength: BODY.length,
+            attachments: [{ name: 'a.md', uploaded: false }],
+          },
+        },
+      },
+      {
+        params: { action: 'send', subject: SUBJECT, body: BODY, attachments: [{ name: 'a.md' }] },
+        expect: {
+          ok: false, action: 'send', error: 'precheck_failed', reasons: ['attachment_not_uploaded'],
+          probe: {
+            ...netease, composeOpen: true, recipientCount: 1, subjectLength: SUBJECT.length, bodyLength: BODY.length,
+            attachments: [{ name: 'a.md', uploaded: false }],
+          },
+        },
+      },
+    ],
+    check: async ctx => ({ sendClicks: (await ctx.fixture()).sendClicks, leftovers: ctx.leftovers() }),
+    checkExpect: { sendClicks: 0, leftovers: [] },
+  },
 ];

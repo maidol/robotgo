@@ -117,7 +117,7 @@ robotgo-mcp ego-run --confirmed out/send-1.mjs   # 只在用户确认发送之�
 | `send` | `{duplicates:'top-bottom'}`：上下各有一个同名发送按钮时，取上面那个 |
 | `editor` | `{iframe}`：正文 iframe 的选择器 |
 | `file` | `{selector}`：file input 不在写信窗口里时使用 |
-| `signals` | `{success, failure, dialog, upload:{busy, fail}}`：追加的文案或选择器 |
+| `signals` | `{success, failure, dialog, upload:{busy, fail, retry}}`：追加的文案或选择器。`retry` 是附件条目旁链接或按钮的文字：出现就算上传失败，不管失败文案是什么（通用层已有 `续传`、`重试`、`重新上传`、`Retry`） |
 | `loggedInHint` | `{loggedOut:[选择器]}`：可见即视为登录表单在显示，例如 163 的跨域登录 iframe |
 | `notes` | 说明 |
 

@@ -61,7 +61,7 @@ const SITES = [
     editor: { iframe: 'iframe.APP-editor-iframe' },
     file: { selector: 'input[type=file][multiple]' },
     send: { duplicates: 'top-bottom' },
-    signals: { success: ['发送成功'], failure: ['发送失败'], dialog: ['.nui-msgbox'], upload: { busy: ['上传中'], fail: ['上传失败'] } },
+    signals: { success: ['发送成功'], failure: ['发送失败'], dialog: ['.nui-msgbox'], upload: { busy: ['上传中'], fail: ['上传失败', '服务器连接错误'] } },
     loggedInHint: { loggedOut: ['iframe[id^="x-URS-iframe"]', 'iframe[src*="dl.reg.163.com"]'] },
     notes: '收件人、抄送、密送三行结构相同，标签在输入框上方第 5 层，靠 recipient.field 取第一行；正文 iframe 的 body 可编辑；发送按钮上下各一个；登录表单在跨域 iframe 中。选择器按第 9 步只读探查填写',
   },
@@ -85,6 +85,7 @@ const WORDS = {
   draft: ['存草稿', '保存草稿', 'Save draft'],
   uploadBusy: ['上传中', 'Uploading'],
   uploadFail: ['上传失败', 'Upload failed'],
+  uploadRetry: ['续传', '重试', '重新上传', 'Retry'],
   saved: ['已保存', '保存成功', 'Saved', 'Draft saved'],
   success: ['发送成功', '已发送', '邮件已发送', 'Message sent', 'Sent'],
   failure: ['发送失败', 'Failed to send', "couldn't be sent"],
@@ -142,7 +143,7 @@ function wordsFor(site) {
   const sg = site?.signals ?? {};
   const add = {
     ...site?.words, success: sg.success, failure: sg.failure, dialog: sg.dialog,
-    uploadBusy: sg.upload?.busy, uploadFail: sg.upload?.fail,
+    uploadBusy: sg.upload?.busy, uploadFail: sg.upload?.fail, uploadRetry: sg.upload?.retry,
   };
   for (const [k, list] of Object.entries(add)) if (list) w[k] = [...new Set([...(w[k] ?? []), ...list])];
   return w;
@@ -331,7 +332,12 @@ function m3x8Scan(a) {
       const r = region(e);
       return all(r, 'progress,[role=progressbar]').some(shown) || has(r.textContent, W.uploadBusy);
     });
-    const failed = found.some(e => has(region(e).textContent, W.uploadFail));
+    // A retry link or button beside the entry means the upload failed,
+    // whatever the failure text says.
+    const failed = found.some(e => {
+      const r = region(e);
+      return has(r.textContent, W.uploadFail) || all(r, 'a,' + BTN).some(x => shown(x) && hit(x.textContent, W.uploadRetry));
+    });
     out.attachments.push({ name, uploaded: !busy && !failed, failed });
   }
 

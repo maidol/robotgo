@@ -32,7 +32,9 @@ iframe.APP-editor-iframe{width:540px;height:320px;border:1px solid #ccc}
      one between them, which innerText reads as extra blank lines),
      success=5s (发送成功 after 4.5 s instead of 0.5 s),
      login (sign-in form in a cross-origin iframe, no password field in this
-     document). window.__m3x8.sendWhich records which send was clicked. -->
+     document), upload=connfail (the entry ends with 服务器连接错误，请重试),
+     upload=retry (an unlisted failure text with 删除 and 续传 links beside it).
+     window.__m3x8.sendWhich records which send was clicked. -->
 <script>
 const q = new URLSearchParams(location.search);
 window.__m3x8 = { uploads: [], sendClicks: 0, sendWhich: [] };
@@ -101,7 +103,14 @@ function upload(s, name) {
   row.innerHTML = '<span class="name"></span> <span class="st">上传中</span>';
   row.querySelector('.name').textContent = name;
   s.querySelector('.atts').append(row);
-  setTimeout(() => { row.querySelector('.st').textContent = '上传完成'; }, 200);
+  const mode = q.get('upload') || 'now';
+  setTimeout(() => {
+    const st = row.querySelector('.st');
+    if (mode === 'retry') {
+      st.textContent = '网络不稳定';
+      st.insertAdjacentHTML('afterend', ' <a class="nui-txt-link">删除</a> <a class="nui-txt-link">续传</a>');
+    } else st.textContent = mode === 'connfail' ? '服务器连接错误，请重试' : '上传完成';
+  }, 200);
 }
 // row builds one recipient row: label <a> in the row's first child, and
 // row > dG0 > bz0 > {emailhide > input; emailcontainer > blocks + emailinput > combobox}.
