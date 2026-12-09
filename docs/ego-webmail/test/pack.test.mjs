@@ -15,6 +15,7 @@ const PACK = fileURLToPath(new URL('../pack.mjs', import.meta.url));
 // --test-name-pattern filters every test here out, and nothing would close it.
 let browser;
 let work = 0;
+const selectedCases = process.env.M3X8_CASES ? new Set(process.env.M3X8_CASES.split(',')) : null;
 const ensureBrowser = async () => (browser ??= await startBrowser());
 after(async () => { await browser?.close(); });
 
@@ -43,7 +44,7 @@ function pack(dir, out, files, extra = []) {
 const paramsOf = text => new Function(
   `${text.match(/\/\/ === M3X8 PARAMS BEGIN ===\n([\s\S]*?)\/\/ === M3X8 PARAMS END ===/)[1]} return PARAMS;`)();
 
-test('#25 pack splits three files into two sources that each fit the budget', async () => {
+test('#25 pack splits three files into two sources that each fit the budget', { skip: !!selectedCases && !selectedCases.has('#25') }, async () => {
   const dir = await setup({ 'a.bin': bytes('a', 3000), 'b.bin': bytes('b', 3000), 'c.bin': bytes('c', 3000) });
   // The budget is what two files need, so the third must go in a second source.
   const two = pack(dir, 'two', ['a.bin', 'b.bin']);
@@ -74,7 +75,7 @@ test('#25 pack splits three files into two sources that each fit the budget', as
   assert.deepStrictEqual(got, ['a.bin', 'b.bin', 'c.bin']);
 });
 
-test('#25b a file that cannot fit in one source on its own stops pack with exit 2', async () => {
+test('#25b a file that cannot fit in one source on its own stops pack with exit 2', { skip: !!selectedCases && !selectedCases.has('#25b') }, async () => {
   const dir = await setup({ 'a.bin': bytes('a', 3000), 'big.bin': bytes('big', 9000) });
   const one = pack(dir, 'one', ['a.bin']);
   assert.equal(one.code, 0, one.stderr);
@@ -83,7 +84,7 @@ test('#25b a file that cannot fit in one source on its own stops pack with exit 
   assert.deepStrictEqual({ code: r.code, lines: r.lines }, { code: 2, lines: ['too large: big.bin'] });
 });
 
-test('#26 the first packed source runs as is and composes like #4', async () => {
+test('#26 the first packed source runs as is and composes like #4', { skip: !!selectedCases && !selectedCases.has('#26') }, async () => {
   const dir = await setup({ 'a.md': '# a\n' });
   const r = pack(dir, 'out', ['a.md']);
   assert.equal(r.code, 0, r.stderr);

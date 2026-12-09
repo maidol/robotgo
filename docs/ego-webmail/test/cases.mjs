@@ -248,14 +248,14 @@ export const cases = [
     },
   },
   {
-    id: '#18', title: 'netease: top and bottom send buttons, the top one is clicked once, success after 4.5 s',
+    id: '#18', title: 'netease: top and bottom send buttons, the bottom one is clicked once, success after 4.5 s',
     fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=1&fill&success=5s',
     params: { action: 'send', subject: SUBJECT, body: BODY },
     expect: {
       ok: true, action: 'send', sent: true, waitedSec: 5,
       signals: { success: true, failure: false, dialog: false, composerGone: true },
     },
-    check: async ctx => (await ctx.fixture()).sendWhich, checkExpect: ['top'],
+    check: async ctx => (await ctx.fixture()).sendWhich, checkExpect: ['bottom'],
   },
   {
     id: '#19', title: 'netease: compose opens through the LI entry and writes the iframe body',
@@ -271,6 +271,60 @@ export const cases = [
     },
     check: async ctx => ({ ...(await ctx.fixture()), leftovers: ctx.leftovers() }),
     checkExpect: { uploads: ['a.md'], sendClicks: 0, sendWhich: [], leftovers: [] },
+  },
+  {
+    id: '#36', title: 'netease: draft fallback is scoped to the active compose window',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&trackDraft=1',
+    params: { action: 'compose', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+      uploadedNow: [], draftSaved: true,
+      probe: { ...netease, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length, attachments: [] },
+    },
+    check: async ctx => {
+      const state = await ctx.fixture();
+      return { draftClicks: state.draftClicks, sendClicks: state.sendClicks, sendWhich: state.sendWhich };
+    },
+    checkExpect: { draftClicks: 1, sendClicks: 0, sendWhich: [] },
+  },
+  {
+    id: '#37', title: 'netease: multiple visible scopes in the nearest compose ancestor are unavailable',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&trackDraft=1&extraToolbar=1',
+    params: { action: 'compose', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+      uploadedNow: [], draftSaved: 'unavailable',
+      probe: { ...netease, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length, attachments: [] },
+    },
+    check: async ctx => {
+      const state = await ctx.fixture();
+      return { draftClicks: state.draftClicks, sendClicks: state.sendClicks };
+    },
+    checkExpect: { draftClicks: 0, sendClicks: 0 },
+  },
+  {
+    id: '#38', title: 'netease: no visible toolbar scopes fails closed',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&trackDraft=1&hideToolbars=1',
+    params: { action: 'compose', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+      uploadedNow: [], draftSaved: 'unavailable',
+      probe: { ...netease, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length, attachments: [] },
+    },
+    check: async ctx => ({ draftClicks: (await ctx.fixture()).draftClicks, sendClicks: (await ctx.fixture()).sendClicks }),
+    checkExpect: { draftClicks: 0, sendClicks: 0 },
+  },
+  {
+    id: '#39', title: 'netease: a unique scope without a draft button fails closed',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&trackDraft=1&noDraft=1',
+    params: { action: 'compose', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+      uploadedNow: [], draftSaved: 'unavailable',
+      probe: { ...netease, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length, attachments: [] },
+    },
+    check: async ctx => ({ draftClicks: (await ctx.fixture()).draftClicks, sendClicks: (await ctx.fixture()).sendClicks }),
+    checkExpect: { draftClicks: 0, sendClicks: 0 },
   },
   {
     id: '#30', title: 'netease: only the to row counts, not the cc and bcc rows',
@@ -302,7 +356,7 @@ export const cases = [
   },
   {
     id: '#24', title: 'the same page off the netease hosts is generic, so two send buttons are ambiguous',
-    fixture: 'netease.html', query: 'open&chips=1&plainTo', params: { action: 'probe' },
+    fixture: 'netease.html', query: 'open&chips=1&plainTo&bars=inside', params: { action: 'probe' },
     expect: { ok: false, action: 'probe', error: 'ambiguous', what: 'send' },
   },
   {

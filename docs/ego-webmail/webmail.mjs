@@ -60,6 +60,7 @@ const SITES = [
     recipient: { field: '.js-component-emailcontainer input.nui-editableAddr-ipt', container: '.js-component-emailcontainer', chip: '.js-component-emailblock' },
     editor: { iframe: 'iframe.APP-editor-iframe' },
     file: { selector: 'input[type=file][multiple]' },
+    draft: { scope: '.nui-toolbar[role="toolbar"]' },
     send: { duplicates: 'top-bottom' },
     signals: { success: ['发送成功'], failure: ['发送失败'], dialog: ['.nui-msgbox'], upload: { busy: ['上传中'], fail: ['上传失败', '服务器连接错误'] } },
     loggedInHint: { loggedOut: ['iframe[id^="x-URS-iframe"]', 'iframe[src*="dl.reg.163.com"]'] },
@@ -91,7 +92,7 @@ const WORDS = {
   failure: ['发送失败', 'Failed to send', "couldn't be sent"],
   dialog: ['[role=dialog]', '[role=alertdialog]', '.nui-msgbox'],
 };
-const SITE_KEYS = ['id', 'hosts', 'verified', 'words', 'recipient', 'send', 'editor', 'file', 'signals', 'loggedInHint', 'notes'];
+const SITE_KEYS = ['id', 'hosts', 'verified', 'words', 'recipient', 'send', 'editor', 'file', 'draft', 'signals', 'loggedInHint', 'notes'];
 const STAGES = ['params', 'sites', 'space', 'scan', 'compose', 'upload', 'draft', 'send', 'poll', 'emit'];
 const ERRORS = ['bad_params', 'user_has_control', 'not_logged_in', 'ambiguous', 'unsupported',
   'attachment_failed', 'precheck_failed', 'script_error'];
@@ -127,7 +128,9 @@ function checkSites() {
   for (const s of SITES) {
     if (JSON.stringify(s) !== JSON.stringify(JSON.parse(JSON.stringify(s)))) throw new Error('sites');
     if (Object.keys(s).some(k => !SITE_KEYS.includes(k)) || typeof s.id !== 'string' || ids.has(s.id) ||
-      !Array.isArray(s.hosts) || s.hosts.some(h => typeof h !== 'string') || typeof s.verified !== 'string') throw new Error('sites');
+      !Array.isArray(s.hosts) || s.hosts.some(h => typeof h !== 'string') || typeof s.verified !== 'string' ||
+      s.draft !== undefined && (!isPlain(s.draft) || Object.keys(s.draft).some(k => k !== 'scope') ||
+        typeof s.draft.scope !== 'string' || !s.draft.scope.trim())) throw new Error('sites');
     ids.add(s.id);
   }
 }
@@ -356,7 +359,28 @@ function m3x8Scan(a) {
 
   if (a.want === 'file') return file;
   if (a.want === 'send') return sends.length ? point(sends[0]) : null;
-  if (a.want === 'draft') { const d = buttons(root, 'draft'); return d.length ? point(d[0]) : null; }
+  if (a.want === 'draft') {
+    const inRoot = buttons(root, 'draft');
+    if (inRoot.length) return point(inRoot[0]);
+    const selector = a.site?.draft?.scope;
+    if (!selector) return null;
+    /*M:draft-scope-search*/
+    const visibleScopes = scope => [ ...(scope.matches(selector) ? [scope] : []), ...all(scope, selector) ].filter(shown);
+    /*/M*/
+    /*M:draft-scope-fallback*/
+    for (let scope = root; scope; scope = scope.parentElement) {
+      const found = visibleScopes(scope);
+      if (!found.length) {
+        if (scope === document.body) break;
+        continue;
+      }
+      if (found.length !== 1) return null;
+      const drafts = buttons(found[0], 'draft');
+      return drafts.length ? point(drafts[0]) : null;
+    }
+    return null;
+    /*/M*/
+  }
   if (a.want === 'subject') { subject.focus(); subject.select(); return true; }
   if (a.want !== 'body' || !editor) return null;
   if (editor.el.tagName === 'IFRAME') {

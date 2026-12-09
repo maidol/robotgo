@@ -17,6 +17,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const FIXTURES = fileURLToPath(new URL('../fixtures/', import.meta.url));
+export const fixturesPath = () => process.env.M3X8_FIXTURES || FIXTURES;
 // M3X8_TEMPLATE lets mutate.mjs point the suite at a mutated copy.
 export const templatePath = () => process.env.M3X8_TEMPLATE || fileURLToPath(new URL('../webmail.mjs', import.meta.url));
 const PARAMS_BLOCK = /\/\/ === M3X8 PARAMS BEGIN ===\n[\s\S]*?\/\/ === M3X8 PARAMS END ===\n/;
@@ -44,7 +45,7 @@ export function runDir() {
 
 // serveFixtures serves FIXTURES under /fixtures/ on a random loopback port.
 export function serveFixtures() {
-  const root = resolve(FIXTURES);
+  const root = resolve(fixturesPath());
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     const file = resolve(root, '.' + path.replace(/^\/fixtures\//, '/'));

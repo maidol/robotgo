@@ -13,7 +13,8 @@ let browser;
 before(async () => { browser = await startBrowser(); });
 after(async () => { await browser?.close(); });
 
-for (const c of cases) {
+const selectedCases = process.env.M3X8_CASES ? new Set(process.env.M3X8_CASES.split(',')) : null;
+for (const c of cases.filter(c => !selectedCases || selectedCases.has(c.id))) {
   test(`${c.id} ${c.title}`, async () => {
     const host = c.host ?? 'mail.example.test';
     const url = `http://${host}:${browser.port}/fixtures/${c.fixture}${c.query ? '?' + c.query : ''}`;

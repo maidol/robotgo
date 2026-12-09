@@ -6,8 +6,10 @@ body{font:14px sans-serif;margin:0}
 #nav{float:left;width:140px;margin:0;padding:8px;list-style:none}
 #nav li{padding:4px;cursor:pointer}
 #main{margin-left:160px;padding:8px}
+.nui-compose-window{width:560px}
 .cmp{border:1px solid #888;padding:8px;width:560px}
 .bar{padding:4px 0}
+.nui-toolbar{background:#eee}
 [role=button]{display:inline-block;padding:2px 8px;border:1px solid #999;cursor:pointer}
 .row{margin:4px 0}
 .js-component-emailblock{display:inline-block;background:#def;margin:0 2px}
@@ -34,10 +36,14 @@ iframe.APP-editor-iframe{width:540px;height:320px;border:1px solid #ccc}
      login (sign-in form in a cross-origin iframe, no password field in this
      document), upload=connfail (the entry ends with 服务器连接错误，请重试),
      upload=retry (an unlisted failure text with 删除 and 续传 links beside it).
+     The default compose toolbar is outside the section holding the
+     subject/editor/footer; a separate inbox toolbar sits outside the compose
+     window. The bars=inside mode exists only for the generic-host ambiguity case.
      window.__m3x8.sendWhich records which send was clicked. -->
 <script>
 const q = new URLSearchParams(location.search);
 window.__m3x8 = { uploads: [], sendClicks: 0, sendWhich: [] };
+if (q.has('trackDraft')) window.__m3x8.draftClicks = 0;
 if (q.has('login')) {
   document.body.insertAdjacentHTML('beforeend', '<div id="loginDiv"><h3>邮箱帐号登录</h3></div>');
   const f = document.createElement('iframe');
@@ -49,7 +55,9 @@ if (q.has('login')) {
     <div id="top"><span class="account">owner@163.test</span> <span>收件箱(3)</span></div>
     <ul id="nav"><li class="js-component-component" id="write"><span class="oz0">写 信</span></li>
       <li><span>收件箱</span></li><li><span>已发送</span></li></ul>
-    <div id="main"><div class="list">来自 boss@163.test 的周报</div></div>`);
+    <div id="main"><div class="list">来自 boss@163.test 的周报</div>
+      <div class="bar nui-toolbar inbox-toolbar" role="toolbar"><div role="button" class="nui-btn">收件箱工具</div></div></div>`);
+  if (q.has('hideToolbars')) document.querySelector('.inbox-toolbar').hidden = true;
   document.getElementById('write').addEventListener('click', () => {
     if (!document.querySelector('.cmp')) composer();
   });
@@ -61,24 +69,47 @@ if (q.has('login')) {
   }
 }
 function composer() {
+  const wrap = document.createElement('div');
+  wrap.className = 'nui-compose-window';
+  const toolbar = document.createElement('div');
+  toolbar.className = 'bar top nui-toolbar';
+  toolbar.setAttribute('role', 'toolbar');
+  toolbar.innerHTML = `<div role="button" class="js-component-button nui-btn nui-mainBtn send" data-pos="top"><span class="nui-btn-text">发送</span></div>`;
+  if (!q.has('noDraft')) toolbar.insertAdjacentHTML('beforeend', '<div role="button" class="js-component-button nui-btn draft"><span class="nui-btn-text">存草稿</span></div>');
+  if (q.has('hideToolbars')) toolbar.hidden = true;
   const s = document.createElement('section');
   s.className = 'cmp';
   s.innerHTML = `
-    <div class="bar top"><div role="button" class="nui-mainBtn send" data-pos="top"><span class="nui-btn-text">发送</span></div>
-      <div role="button" class="draft"><span class="nui-btn-text">存草稿</span></div></div>
     ${q.has('plainTo') ? plainTo() : row('eB0', '收件人', '在这里填写收件人的邮箱地址')}${row('jL0cc', '抄 送', '在这里填写抄送人的邮箱地址')}${row('jL0bcc', '密 送', '在这里填写密送人的邮箱地址')}
     <div class="kZ0 fu0"><span class="cr1">主 题</span><div class="js-component-input nui-ipt"><input type="text" class="nui-ipt-input subj"></div></div>
     <div class="atts"></div><input type="file" class="file" hidden>
     <iframe class="APP-editor-iframe"></iframe>
-    <div class="bar bottom"><div role="button" class="nui-mainBtn send" data-pos="bottom"><span class="nui-btn-text">发送</span></div></div>`;
-  document.getElementById('main').append(s);
+    <footer class="bar bottom"><div role="button" class="js-component-button nui-btn nui-mainBtn send" data-pos="bottom"><span class="nui-btn-text">发送</span></div></footer>`;
+  /*M:bars-inside*/
+  const barsInside = q.get('bars') === 'inside';
+  /*/M*/
+  if (barsInside) {
+    s.prepend(toolbar);
+    document.getElementById('main').append(s);
+  } else {
+    wrap.append(toolbar, s);
+    if (q.has('extraToolbar')) {
+      const extra = document.createElement('div');
+      extra.className = 'bar nui-toolbar';
+      extra.setAttribute('role', 'toolbar');
+      extra.innerHTML = '<div role="button" class="nui-btn">窗口工具</div>';
+      wrap.insertBefore(extra, s);
+    }
+    document.getElementById('main').append(wrap);
+  }
   const d = s.querySelector('iframe').contentDocument;
   d.body.contentEditable = 'true';
   if (q.has('fill')) {
     s.querySelector('.subj').value = 'Weekly notes';
     d.body.innerHTML = q.has('gap') ? '<p>Line one</p><p><br></p><p>Line two</p>' : '<div>Line one</div><div>Line two</div>';
   }
-  for (const b of s.querySelectorAll('.send')) {
+  const sendRoot = barsInside ? s : wrap;
+  for (const b of sendRoot.querySelectorAll('.send')) {
     b.addEventListener('click', () => {
       window.__m3x8.sendClicks++;
       window.__m3x8.sendWhich.push(b.dataset.pos);
@@ -88,8 +119,10 @@ function composer() {
       }, q.get('success') === '5s' ? 4500 : 500);
     });
   }
-  s.querySelector('.draft').addEventListener('click', () => setTimeout(() => {
-    s.querySelector('.bar.top').insertAdjacentHTML('beforeend', '<span class="tip">草稿保存成功</span>');
+  const draft = toolbar.querySelector('.draft');
+  if (draft) draft.addEventListener('click', () => setTimeout(() => {
+    if (q.has('trackDraft')) window.__m3x8.draftClicks++;
+    toolbar.insertAdjacentHTML('beforeend', '<span class="tip">草稿保存成功</span>');
   }, 300));
   s.querySelector('.file').addEventListener('change', e => {
     for (const f of e.target.files) upload(s, f.name);

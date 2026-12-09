@@ -33,7 +33,7 @@
    - 命令一律在仓库根目录原样写成 `go run -tags x11 ./cmd/robotgo-mcp webmail probe|compose|send …`，前面不加 `DRSG_RAW=…` 之类的环境变量，不加 `cd … &&`，也不用 `go -C`；后面不接管道或重定向（`2>&1`、`| tail` 之类），要看的只是 `M3X8_RESULT` 那一行。权限放行规则按这个写法匹配，换了写法就会被权限检查拦下。
 2. **顺序固定：先 `probe`，再 `compose`，最后 `send`。** 发送前要不要在对话里再问用户：先跑 `jq -c '.permissions.ask' .claude/settings.local.json`，输出里有 `Bash(go run -tags x11 ./cmd/robotgo-mcp webmail send:*)`，就说明跑 `webmail send` 时会弹出权限确认框，用户在框里批准就算确认，**不要在对话里再问一次**，不管任务原文有没有写明发送；任务原文写了「发送前确认一次」这类要求的，弹框里的批准就是这一次确认，照样不在对话里问；输出里没有这一条，就按第 1 节第 1 条：任务原文已经授权发送的，不再问；没写明的，发送前确认一次。任务原文明确说只存草稿、不发送的，不跑 `send`。用 `ego-run` 发送不会弹框，一律按第 1 节第 1 条。`send` 要加 `--confirmed` 才会提交（`webmail send` 和 `ego-run` 都是），只有满足上面的条件之后才能加。
    - `probe` 看登录状态、写信窗口、收件人数等。要核对附件，`probe` 也用 `--attach` 列出附件名；不列时 `attachments` 永远是 `[]`，不表示附件丢了，不要因此重传。
-   - `compose` 写主题、正文，传附件，存草稿，不发送。附件用 `--attach` 逐个列出；超过 64 KiB 时 `webmail` 自动拆成几份依次提交（`pack.mjs` 则拆成 `compose-1.mjs`、`compose-2.mjs` 等，依次用 `ego-run` 提交）。
+   - `compose` 写主题、正文，传附件，存草稿，不发送。`draftSaved` 可能是 `true`、`false`、`'unknown'` 或 `'unavailable'`；后两种如实回执，不重复点击，也不要求用户另行核对草稿箱。附件用 `--attach` 逐个列出；超过 64 KiB 时 `webmail` 自动拆成几份依次提交（`pack.mjs` 则拆成 `compose-1.mjs`、`compose-2.mjs` 等，依次用 `ego-run` 提交）。
    - `send` 的参数要列出全部附件名（`webmail send` 同样用 `--attach`，只取文件名）。
 3. **收件人由用户填写**（第 3 节）。`probe` 只报告 `recipientCount`。
 4. **`send` 只发一次。** 返回 `sent:'unknown'` 时不要重发，按本规程第 5 节第 4 条办。返回 `precheck_failed` 时，按 `reasons` 修正后重新 `compose`。

@@ -82,7 +82,7 @@ robotgo-mcp ego-run --confirmed out/send-1.mjs   # 只在用户确认发送之�
 
 - `probe`：`{ok:true, action:'probe', probe}`
 - `compose`：`{ok:true, action:'compose', opened, wrote:{subject, body}, uploadedNow:[…], draftSaved, probe}`
-  - `draftSaved` 取值为 `true`、`false`、`'unknown'` 或 `'unavailable'`。
+  - `draftSaved` 取值为 `true`、`false`、`'unknown'` 或 `'unavailable'`：分别表示观察到保存成功、观察到保存失败、已点击但没有可靠结果、无法唯一定位保存控件。`unknown` / `'unavailable'` 不会触发第二次点击；如实回执即可，不要求用户另行核对草稿箱。
 - `send`：`{ok:true, action:'send', sent, waitedSec, signals:{success, failure, dialog, composerGone}}`
   - `sent` 取值为 `true`、`false` 或 `'unknown'`。
   - 结果是 `'unknown'` 时**不要重发**，请用户去“已发送”里核对。
@@ -117,13 +117,14 @@ robotgo-mcp ego-run --confirmed out/send-1.mjs   # 只在用户确认发送之�
 | `send` | `{duplicates:'top-bottom'}`：上下各有一个同名发送按钮时，取上面那个 |
 | `editor` | `{iframe}`：正文 iframe 的选择器 |
 | `file` | `{selector}`：file input 不在写信窗口里时使用 |
+| `draft` | `{scope}`：草稿按钮不在模板 root 内时，从 root 向上找最近含可见 `scope` 的祖先；必须恰好有一个可见 scope，且其中能找到草稿按钮，否则为 `'unavailable'` |
 | `signals` | `{success, failure, dialog, upload:{busy, fail, retry}}`：追加的文案或选择器。`retry` 是附件条目旁链接或按钮的文字：出现就算上传失败，不管失败文案是什么（通用层已有 `续传`、`重试`、`重新上传`、`Retry`） |
 | `loggedInHint` | `{loggedOut:[选择器]}`：可见即视为登录表单在显示，例如 163 的跨域登录 iframe |
 | `notes` | 说明 |
 
 现状：
 
-- netease 一行只填了文案类字段、`send.duplicates` 和 `loggedInHint`，选择器待实测后补上；
+- netease 的草稿按钮使用工具栏 scope 回退；其余站点选择器仍待实测后补上；
 - qq、gmail、outlook 三行**都没有实测**。
 
 ## 测试
@@ -137,5 +138,5 @@ node docs/ego-webmail/test/mutate.mjs
 - glob 必须加引号，由 Node 自己展开：Node 24 会把传进来的目录当成测试文件。
 - harness 的工作目录放在 `$HOME/m3x8-run-*`：snap 版 Chromium 看不到 `$HOME` 下的隐藏目录，也看不到自己私有的 `/tmp`。
 - 浏览器用 CDP `Browser.close` 关闭，因为沙箱里可能无法给它发信号。运行结束后这些目录会被删除。
-- `mutate.mjs` 先跑一遍不做变异的基线，必须全绿；然后把模板里 `/*M:<name>*/ … /*/M*/` 标出的 5 段逐个替换成变异体，每个变异体都必须让指定的用例变红，否则退出码为 1。`M3X8_JOBS` 控制并发数，默认 3。
+- `mutate.mjs` 先跑一遍不做变异的全套基线，必须全绿；然后每个变异体只跑其指定用例。模板中的 `/*M:<name>*/ … /*/M*/` 标记和 fixture 变异都必须杀死对应测试，否则退出码为 1。`M3X8_JOBS` 控制并发数，默认 3。
 - **CI 不跑这些 Node 测试**：这个目录下只有 `embed.go` 一个 Go 文件（把模板编进 `robotgo-mcp`），CI 只编译它。Go 打包与 `pack.mjs` 的等价性由 `go test ./cmd/robotgo-mcp` 里的 `TestWebmailPackMatchesPackMjs` 检查，PATH 上没有 `node` 时这条会跳过。
