@@ -30,12 +30,14 @@
 ## 4. 发网页邮件
 
 1. **先用模板，不要现场写脚本。** 模板是 `docs/ego-webmail/webmail.mjs`，已编进 `robotgo-mcp`，说明见 `docs/ego-webmail/README.md`。用 `robotgo-mcp webmail probe|compose|send …` 一条命令打包、提交、等结果（要先看源码时才用 `pack.mjs` 加 `robotgo-mcp ego-run <文件>`）；**不要把源码抄进 `ego_script_start` 的参数**，抄写会出错。结果是输出里的一行 `M3X8_RESULT {json}`。
+   - 命令一律在仓库根目录原样写成 `go run -tags x11 ./cmd/robotgo-mcp webmail probe|compose|send …`，前面不加 `DRSG_RAW=…` 之类的环境变量，也不用 `go -C`：权限放行规则按这个写法匹配，换了写法就会被权限检查拦下。
 2. **顺序固定：先 `probe`，再 `compose`，最后 `send`。** 发送前要不要再问用户，按第 1 节第 1 条：任务原文已经授权发送的，不再问；没写明的，发送前确认一次。`send` 要加 `--confirmed` 才会提交（`webmail send` 和 `ego-run` 都是），只有满足前一句之后才能加。
    - `probe` 看登录状态、写信窗口、收件人数等。要核对附件，`probe` 也用 `--attach` 列出附件名；不列时 `attachments` 永远是 `[]`，不表示附件丢了，不要因此重传。
    - `compose` 写主题、正文，传附件，存草稿，不发送。附件用 `--attach` 逐个列出；超过 64 KiB 时 `webmail` 自动拆成几份依次提交（`pack.mjs` 则拆成 `compose-1.mjs`、`compose-2.mjs` 等，依次用 `ego-run` 提交）。
    - `send` 的参数要列出全部附件名（`webmail send` 同样用 `--attach`，只取文件名）。
 3. **收件人由用户填写**（第 3 节）。`probe` 只报告 `recipientCount`。
 4. **`send` 只发一次。** 返回 `sent:'unknown'` 时不要重发，按本规程第 5 节第 4 条办。返回 `precheck_failed` 时，按 `reasons` 修正后重新 `compose`。
+   - `send` 被权限检查拦下时（收件人不进对话，agent 自己跑 `send` 一定会被拦），**不要 `handOff`**：先用 `listTaskSpaces()` 确认 Space 归 agent，不归就用 `takeOverTaskSpace(<spaceId>)` 收回（用户已确认发送或说过交还控制权，就算同意收回；被拦的只是 `send`，收回不受影响）；再把完整的 `send` 命令交给用户，请用户在输入框里以 `!` 开头运行。`--request-id` 每次换新的：同一个 id 只会拿回上一次的结果，不会重跑。
 5. 模板返回 `unsupported`、`ambiguous`、`precheck_failed`，且照提示修正后仍不行，才按本规程自己写脚本，并且仍然遵守第 2 节的隐私要求。
 
 ## 5. 点击、发送与结果确认
