@@ -167,7 +167,13 @@ func inspectEgoScriptRecovery(jobID string, deps Dependencies) (string, bool, er
 	return ego.InspectNativeScriptJournal(journal, jobID)
 }
 
+// openEgoScriptJournal opens the journal for writing: for the service, with
+// or without --init-ego-script-journal, and for recovery apply. None of them
+// may run on top of an unfinished rotation; inspect and rotate itself may.
 func openEgoScriptJournal(path string, initialize bool) (*os.File, error) {
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), egoJournalTemp)); err == nil {
+		return nil, errors.New("robotgo-mcp: native-jobs.jsonl: a journal rotation was interrupted; stop RobotGo and run robotgo-mcp ego-script-journal rotate to finish it")
+	}
 	return openEgoScriptJournalHandle(path, initialize, windows.GENERIC_READ|windows.GENERIC_WRITE)
 }
 

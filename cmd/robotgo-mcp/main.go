@@ -424,7 +424,34 @@ func main() {
 	if len(args) > 0 && args[0] == "ego-script-recovery" {
 		os.Exit(runEgoScriptRecovery(args[1:], os.Stdout, os.Stderr, completeDependencies(Dependencies{})))
 	}
+	if len(args) > 0 && args[0] == "ego-script-journal" {
+		os.Exit(runEgoScriptJournal(args[1:], os.Stdout, os.Stderr, completeDependencies(Dependencies{})))
+	}
 	os.Exit(run(args, os.Stdin, os.Stdout, os.Stderr, Dependencies{}))
+}
+
+// egoJournalTemp is the successor a rotation writes before installing it.
+const egoJournalTemp = "native-jobs.rotate.tmp"
+
+// egoScriptJournalRotate is replaced in tests; Windows is needed to run it.
+var egoScriptJournalRotate = rotateEgoScriptJournal
+
+// runEgoScriptJournal rotates the native-script journal offline: it archives
+// native-jobs.jsonl and starts a new one that refuses every old request key.
+func runEgoScriptJournal(args []string, stdout, stderr io.Writer, deps Dependencies) int {
+	if len(args) != 1 || args[0] != "rotate" {
+		fmt.Fprintln(stderr, "usage: robotgo-mcp ego-script-journal rotate")
+		return 2
+	}
+	summary, err := egoScriptJournalRotate(deps)
+	if err != nil {
+		fmt.Fprintln(stderr, "robotgo-mcp: ego-script-journal rotate: "+strings.TrimPrefix(err.Error(), "robotgo-mcp: "))
+		return 1
+	}
+	if _, err := fmt.Fprintln(stdout, "robotgo-mcp: native-jobs.jsonl "+summary); err != nil {
+		return 1
+	}
+	return 0
 }
 
 func runEgoScriptRecovery(args []string, stdout, stderr io.Writer, deps Dependencies) int {

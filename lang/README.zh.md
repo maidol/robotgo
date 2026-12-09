@@ -765,6 +765,16 @@ header 中的 `${ROBOTGO_MCP_TOKEN}` 展开按 Claude Code 文档里的 `${VAR}`
 
 原生脚本（`--ego-script`，`ego_script_start`）要表示失败请用 `throw`。脚本加载完之前调用 `process.exit`（包括顶层 `await` 挂起期间脚本自己的回调里调用），任务记为 `failed`，RobotGo 在 `stderr` 末尾追加一行说明。脚本返回之后以非 0 退出，记为 `outcome_unknown`，并占住唯一的脚本槽，直到离线恢复；以 0 退出记为 `succeeded`。用其他方式结束进程（`process.kill`、脚本返回前的 `process.reallyExit`、返回后非 0 的 `process.reallyExit`、崩溃）记为 `outcome_unknown`。
 
+原生脚本的任务日志 `native-jobs.jsonl` 最多记 256 个任务。记满后，即使没有任务占着脚本槽，每个新 key 也都会返回 `native script slot unavailable`。这时离线轮换：先停掉 RobotGo，再用同一个 Windows 账户运行（不需要管理员权限）：
+
+```powershell
+.\robotgo-mcp.exe ego-script-journal rotate
+```
+
+RobotGo 还在运行，或者还有任务占着脚本槽（`outcome_unknown` 且没有恢复）时，它会拒绝，先按英文 README 的离线恢复步骤处理。否则它把旧日志改名为同目录下的 `native-jobs.<UTC 时间>.jsonl`（从不删除），新建一份记下所有旧 request key 的 `native-jobs.jsonl`，并打印一行，例如 `robotgo-mcp: native-jobs.jsonl archived native-jobs.20261209T120000Z.jsonl, retired 256 request keys`。之后照常启动 RobotGo，不要加 `--init-ego-script-journal`。
+
+轮换之后，旧 request key 一律被拒绝，报 `native script request ID was used before a journal rotation; ...`：这次什么都没执行，旧任务的结果也读不到了，先核实它有没有生效，再决定要不要用新 key 重做。轮换中途被打断时，RobotGo 拒绝启动，`--init-ego-script-journal` 也会被拒绝，直到再运行一次同一条命令把轮换做完，不会丢 key。旧版程序读到轮换过的日志会拒绝启动。手工换掉的旧日志里的 key 不受保护。
+
 要提交脚本**文件**，而不是把源码贴进 `ego_script_start`，在能访问 MCP 地址的机器上（例如经 7788 隧道）用客户端子命令 `robotgo-mcp ego-run`。它读文件、启动任务、轮询到结束、打印结果，大段源码不用手抄：
 
 ```sh

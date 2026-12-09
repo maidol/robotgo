@@ -26,6 +26,10 @@ func applyEgoScriptRecovery(string, string, string, Dependencies) error {
 
 func inspectEgoHosts() string { return "ego_hosts=inconclusive" }
 
+func rotateEgoScriptJournal(Dependencies) (string, error) {
+	return "", errors.New("requires Windows")
+}
+
 func inspectEgoScriptRecovery(string, Dependencies) (string, bool, error) {
 	return "", false, errors.New("robotgo-mcp: Ego script recovery inspection requires Windows")
 }

@@ -858,6 +858,8 @@ Remove the flag on subsequent starts. If you already created the journal
 manually, use the regular startup command above. The flag never overwrites an
 existing journal; a regular start does not silently recreate a missing one.
 Do not use the flag to replace a lost journal or clear an unconfirmed job.
+To start over when the journal is full, use `ego-script-journal rotate` (see
+below).
 
 Both credentials use `http://127.0.0.1:7788/mcp`. Each connection has one bearer:
 the desktop bearer sees existing tools including `ego_batch`; the script bearer
@@ -973,8 +975,33 @@ artifacts. Their `stdout` and `stderr` remain, and status reports
 The journal caps admissions at 256; it never evicts an
 unresolved task. Do not replay an `outcome_unknown` job, make a new key for the
 same operation, or delete the journal to clear the fence. There is no online
-reset or journal rotation; omit `--ego-script` if the script service cannot
-safely admit more tasks.
+reset; omit `--ego-script` if the script service cannot safely admit more
+tasks.
+
+When the journal is full, every new key gets `native script slot unavailable`
+even though no task holds the slot. Rotate it offline: stop RobotGo, then run
+under the same Windows account (administrator rights are not needed):
+
+```powershell
+.\robotgo-mcp.exe ego-script-journal rotate
+```
+
+It refuses while RobotGo is running and while any task still fences the slot;
+recover those tasks first, as described below. Otherwise it renames the journal
+to `native-jobs.<UTC time>.jsonl` in the same directory (it never deletes it),
+starts a new `native-jobs.jsonl` that lists every old request key, and prints
+one line, for example `robotgo-mcp: native-jobs.jsonl archived
+native-jobs.20261209T120000Z.jsonl, retired 256 request keys`. Then start
+RobotGo with the regular command, without `--init-ego-script-journal`.
+
+From then on an old request key is refused with `native script request ID was
+used before a journal rotation; ...`. Nothing runs, and the earlier task can no
+longer be read: check whether it took effect before running the operation again
+under a new key. If a rotation is interrupted, RobotGo refuses to start, and
+`--init-ego-script-journal` is refused too, until you run the same command
+again; it finishes the rotation without losing a key. Older binaries refuse to
+start on a rotated journal. Keys from a journal that was replaced by hand are
+not protected.
 
 On startup, Windows RobotGo checks the journal before accepting native scripts.
 For new-format jobs, RobotGo records and flushes a launch-intent marker before
