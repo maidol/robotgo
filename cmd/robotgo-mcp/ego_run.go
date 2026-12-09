@@ -114,7 +114,9 @@ func egoRunCall(ctx context.Context, s *mcp.ClientSession, name string, args map
 	return body, nil
 }
 
-func egoRunPrint(w io.Writer, key string, body map[string]any) {
+// egoRunHead is the first line of a result: the final state, the task's exit
+// code, both ids, and the flags that say part of the result is missing.
+func egoRunHead(key string, body map[string]any) string {
 	state, _ := body["state"].(string)
 	job, _ := body["job_id"].(string)
 	code := "unknown"
@@ -130,7 +132,11 @@ func egoRunPrint(w io.Writer, key string, body map[string]any) {
 	if body["result_available"] == false {
 		head += " result_available=false"
 	}
-	fmt.Fprintln(w, head)
+	return head
+}
+
+func egoRunPrint(w io.Writer, key string, body map[string]any) {
+	fmt.Fprintln(w, egoRunHead(key, body))
 	if list, ok := body["artifacts"].([]any); ok {
 		for _, a := range list {
 			m, _ := a.(map[string]any)
@@ -153,7 +159,95 @@ func egoRunPrint(w io.Writer, key string, body map[string]any) {
 	}
 }
 
+// egoRunExitCode maps a final state to the process exit code.
+func egoRunExitCode(body map[string]any) int {
+	switch body["state"] {
+	case "succeeded":
+		return egoRunSucceeded
+	case "failed", "not_started":
+		return egoRunFailed
+	}
+	return egoRunUnknown
+}
+
+// egoRunToken is the script bearer from the environment; "" when unset.
+func egoRunToken(env egoRunEnv) string {
+	return strings.TrimSpace(env.Getenv("ROBOTGO_EGO_SCRIPT_TOKEN"))
+}
+
+// egoRunNewKey makes a request_id when none was given.
+func egoRunNewKey(prefix string) (string, error) {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return prefix + hex.EncodeToString(b), nil
+}
+
+// egoRunConnect opens a client session that sends the bearer only in the
+// Authorization header. On failure it prints why and returns nil.
+func egoRunConnect(ctx context.Context, env egoRunEnv, who, url, token string, stderr io.Writer) *mcp.ClientSession {
+	hc := env.HTTP
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	base := hc.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	client := &http.Client{Transport: egoRunBearer{token: token, base: base}, Timeout: hc.Timeout}
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "robotgo-mcp-ego-run", Version: "1"}, nil).
+		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: url, HTTPClient: client}, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: cannot reach %s: %s; check the tunnel and the script bearer; nothing was sent\n", who, url, egoRunScrub(err, token))
+		return nil
+	}
+	return session
+}
+
+// egoRunSubmit starts src under key and polls ego_script_status until the
+// task ends. It returns the final status body and its exit code, or nil and
+// egoRunUnknown when the end was not seen. It never cancels and never
+// retries; rerun names the --request-id that reads the task again.
+func egoRunSubmit(ctx context.Context, session *mcp.ClientSession, env egoRunEnv, who, key, rerun string, timeout int, src []byte, token string, stderr io.Writer) (map[string]any, int) {
+	startArgs := map[string]any{"request_id": key, "source": string(src)}
+	if timeout > 0 {
+		startArgs["timeout_seconds"] = timeout
+	}
+	body, err := egoRunCall(ctx, session, "ego_script_start", startArgs)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: start: %s\n", who, egoRunScrub(err, token))
+		fmt.Fprintf(stderr, "%s: to read this task, rerun with --request-id %s; do not use a new id\n", who, rerun)
+		return nil, egoRunUnknown
+	}
+	job, _ := body["job_id"].(string)
+	poll := env.Poll
+	if poll <= 0 {
+		poll = time.Second
+	}
+	stopped := func() (map[string]any, int) {
+		fmt.Fprintf(stderr, "%s: stopped waiting; the task was not cancelled; rerun with --request-id %s to read it (job_id=%s)\n", who, rerun, job)
+		return nil, egoRunUnknown
+	}
+	for !egoRunTerminal(body) {
+		select {
+		case <-ctx.Done():
+			return stopped()
+		case <-time.After(poll):
+		}
+		if body, err = egoRunCall(ctx, session, "ego_script_status", map[string]any{"job_id": job}); err != nil {
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			fmt.Fprintf(stderr, "%s: status: %s; rerun with --request-id %s to read it (job_id=%s)\n", who, egoRunScrub(err, token), rerun, job)
+			return nil, egoRunUnknown
+		}
+	}
+	return body, egoRunExitCode(body)
+}
+
 func runEgoRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, env egoRunEnv) int {
+	const who = "robotgo-mcp ego-run"
 	flags := flag.NewFlagSet("ego-run", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	url := flags.String("url", "http://127.0.0.1:7788/mcp", "script MCP endpoint")
@@ -172,88 +266,38 @@ func runEgoRun(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		src, err = env.ReadFile(p)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "robotgo-mcp ego-run: cannot read %s; nothing was sent\n", flags.Arg(0))
+		fmt.Fprintf(stderr, "%s: cannot read %s; nothing was sent\n", who, flags.Arg(0))
 		return egoRunNotSent
 	}
 	if len(src) > egoRunMaxSource {
-		fmt.Fprintf(stderr, "robotgo-mcp ego-run: source is over the %d-byte limit; nothing was sent\n", egoRunMaxSource)
+		fmt.Fprintf(stderr, "%s: source is over the %d-byte limit; nothing was sent\n", who, egoRunMaxSource)
 		return egoRunNotSent
 	}
 	if egoRunIsSend(string(src)) && !*confirmed {
-		fmt.Fprintln(stderr, "robotgo-mcp ego-run: this source sends mail; ask the user first, then add --confirmed; nothing was sent")
+		fmt.Fprintln(stderr, who+": this source sends mail; ask the user first, then add --confirmed; nothing was sent")
 		return egoRunNotSent
 	}
-	token := strings.TrimSpace(env.Getenv("ROBOTGO_EGO_SCRIPT_TOKEN"))
+	token := egoRunToken(env)
 	if token == "" {
-		fmt.Fprintln(stderr, "robotgo-mcp ego-run: ROBOTGO_EGO_SCRIPT_TOKEN is not set; nothing was sent")
+		fmt.Fprintln(stderr, who+": ROBOTGO_EGO_SCRIPT_TOKEN is not set; nothing was sent")
 		return egoRunNotSent
 	}
 	if *key == "" {
-		b := make([]byte, 6)
-		if _, err := rand.Read(b); err != nil {
-			fmt.Fprintln(stderr, "robotgo-mcp ego-run: cannot make a request_id; nothing was sent")
+		if *key, err = egoRunNewKey("ego-run-"); err != nil {
+			fmt.Fprintln(stderr, who+": cannot make a request_id; nothing was sent")
 			return egoRunNotSent
 		}
-		*key = "ego-run-" + hex.EncodeToString(b)
 	}
-	fmt.Fprintf(stderr, "robotgo-mcp ego-run: request_id=%s\n", *key)
+	fmt.Fprintf(stderr, "%s: request_id=%s\n", who, *key)
 
-	hc := env.HTTP
-	if hc == nil {
-		hc = &http.Client{}
-	}
-	base := hc.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	client := &http.Client{Transport: egoRunBearer{token: token, base: base}, Timeout: hc.Timeout}
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "robotgo-mcp-ego-run", Version: "1"}, nil).
-		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: *url, HTTPClient: client}, nil)
-	if err != nil {
-		fmt.Fprintf(stderr, "robotgo-mcp ego-run: cannot reach %s: %s; check the tunnel and the script bearer; nothing was sent\n", *url, egoRunScrub(err, token))
+	session := egoRunConnect(ctx, env, who, *url, token, stderr)
+	if session == nil {
 		return egoRunNotSent
 	}
 	defer session.Close()
-
-	startArgs := map[string]any{"request_id": *key, "source": string(src)}
-	if *timeout > 0 {
-		startArgs["timeout_seconds"] = *timeout
+	body, code := egoRunSubmit(ctx, session, env, who, *key, *key, *timeout, src, token, stderr)
+	if body != nil {
+		egoRunPrint(stdout, *key, body)
 	}
-	body, err := egoRunCall(ctx, session, "ego_script_start", startArgs)
-	if err != nil {
-		fmt.Fprintf(stderr, "robotgo-mcp ego-run: start: %s\n", egoRunScrub(err, token))
-		fmt.Fprintf(stderr, "robotgo-mcp ego-run: to read this task, rerun with --request-id %s; do not use a new id\n", *key)
-		return egoRunUnknown
-	}
-	job, _ := body["job_id"].(string)
-	poll := env.Poll
-	if poll <= 0 {
-		poll = time.Second
-	}
-	stopped := func() int {
-		fmt.Fprintf(stderr, "robotgo-mcp ego-run: stopped waiting; the task was not cancelled; rerun with --request-id %s to read it (job_id=%s)\n", *key, job)
-		return egoRunUnknown
-	}
-	for !egoRunTerminal(body) {
-		select {
-		case <-ctx.Done():
-			return stopped()
-		case <-time.After(poll):
-		}
-		if body, err = egoRunCall(ctx, session, "ego_script_status", map[string]any{"job_id": job}); err != nil {
-			if ctx.Err() != nil {
-				return stopped()
-			}
-			fmt.Fprintf(stderr, "robotgo-mcp ego-run: status: %s; rerun with --request-id %s to read it (job_id=%s)\n", egoRunScrub(err, token), *key, job)
-			return egoRunUnknown
-		}
-	}
-	egoRunPrint(stdout, *key, body)
-	switch body["state"] {
-	case "succeeded":
-		return egoRunSucceeded
-	case "failed", "not_started":
-		return egoRunFailed
-	}
-	return egoRunUnknown
+	return code
 }

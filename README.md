@@ -914,6 +914,41 @@ export ROBOTGO_EGO_SCRIPT_TOKEN=...   # the script bearer; never on the command 
 - A webmail source whose PARAMS block sets `action` to `send` is refused
   unless `--confirmed` is given. Add it only after the user confirmed the send.
 
+To fill and submit the webmail template (`docs/ego-webmail/webmail.mjs`, built
+into the binary) in one step, use `robotgo-mcp webmail`. It packs the template
+the way `docs/ego-webmail/pack.mjs` does, submits each source as `ego-run`
+would, and prints only the final state and the template's `M3X8_RESULT` line:
+
+```sh
+./robotgo-mcp webmail probe --space 18 --request-id mail-probe-1
+./robotgo-mcp webmail compose --space 18 --subject-file s.txt --body-file b.txt \
+  --attach guide.md --attach notes.md --request-id mail-compose-1
+./robotgo-mcp webmail send --confirmed --space 18 --subject-file s.txt \
+  --body-file b.txt --attach guide.md --attach notes.md --request-id mail-send-1
+```
+
+- Options: `--space` (required), `--subject-file` and `--body-file` (one
+  trailing newline is dropped), repeatable `--attach`, `--site`, `--tab`, and
+  `--request-id`, `--timeout-seconds`, `--url` as for `ego-run`. `probe` takes
+  no text or attachments; `send` packs only the attachment names and must list
+  all of them.
+- `send` is refused, and nothing is sent, unless `--confirmed` is given. Add it
+  only after the user confirmed the send.
+- Compose attachments that do not fit in one 64 KiB source are split across
+  several sources, run in order. Before anything is sent, stderr shows
+  `robotgo-mcp webmail: request_id=<id> sources=<n>`; source `i` runs as
+  `<id>-<i>`. Rerun with the same `--request-id` and the same inputs to read the
+  same tasks again; changed text or attachments are a new operation.
+- stdout, per source: the `state=<state> exit_code=<n|unknown>
+  request_id=<id>-<i> job_id=<id>` line, then the `M3X8_RESULT {json}` line. If
+  the task did not succeed or printed no result, the whole `ego-run` output is
+  shown instead. It stops at the first source that failed or returned
+  `"ok":false`.
+- Exit code: 0 every result is `"ok":true`; 1 a task failed or a result is
+  `"ok":false`; 2 nothing was sent (bad arguments, an unreadable or too large
+  attachment, `send` without `--confirmed`, no token, endpoint unreachable or
+  401); 3 outcome unknown, including Ctrl-C.
+
 Every successful `ego_script_start`, `ego_script_status` and `ego_script_cancel`
 response includes a boolean `slot_held`: whether this task still blocks a new
 key. It is `true` for `starting`, `running` and `stopping` (a cancel receipt is

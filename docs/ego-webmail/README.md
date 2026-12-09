@@ -31,6 +31,22 @@ const PARAMS = { action: 'probe', spaceId: 18 };
 | `saveDraft` | `true` | compose 结束时存草稿 |
 | `uploadTimeoutSec` | `60` | 每个附件最多等待上传完成的秒数 |
 
+### 推荐：`robotgo-mcp webmail`
+
+模板已经编进 `robotgo-mcp`。一条命令完成打包、提交、等结果，不用生成源码文件，也不用把源码抄进 `ego_script_start` 的参数（构建和 token 配置见仓库 README 的 Ego 一节）：
+
+```
+robotgo-mcp webmail probe --space 18
+robotgo-mcp webmail compose --space 18 --subject-file s.txt --body-file b.txt --attach guide.md --attach notes.md
+robotgo-mcp webmail send --confirmed --space 18 --subject-file s.txt --body-file b.txt --attach guide.md --attach notes.md   # 只在用户确认发送之后
+```
+
+- 打包结果与 `pack.mjs` 等价，由 `cmd/robotgo-mcp/webmail_test.go` 的 `TestWebmailPackMatchesPackMjs` 检查；附件放不进一份 64 KiB 源码时自动拆成几份，依次提交。
+- 每份输出两行：终态一行，`M3X8_RESULT {json}` 一行；任务失败或没有结果行时打印完整输出。遇到失败或 `"ok":false` 就停，不提交后面的份。
+- 退出码：0 全部 `"ok":true`；1 任务失败或结果为 `"ok":false`；2 什么都没发出；3 结果未知。
+
+下面的 `pack.mjs` 加 `ego-run` 仍然可用，适合要先看生成的源码时。
+
 ### 附件：用 `pack.mjs` 生成源码
 
 ```
@@ -122,4 +138,4 @@ node docs/ego-webmail/test/mutate.mjs
 - harness 的工作目录放在 `$HOME/m3x8-run-*`：snap 版 Chromium 看不到 `$HOME` 下的隐藏目录，也看不到自己私有的 `/tmp`。
 - 浏览器用 CDP `Browser.close` 关闭，因为沙箱里可能无法给它发信号。运行结束后这些目录会被删除。
 - `mutate.mjs` 先跑一遍不做变异的基线，必须全绿；然后把模板里 `/*M:<name>*/ … /*/M*/` 标出的 5 段逐个替换成变异体，每个变异体都必须让指定的用例变红，否则退出码为 1。`M3X8_JOBS` 控制并发数，默认 3。
-- **CI 不跑这些测试**：这个目录下没有 Go 文件，GitHub Actions 和 CircleCI 都不涉及。
+- **CI 不跑这些 Node 测试**：这个目录下只有 `embed.go` 一个 Go 文件（把模板编进 `robotgo-mcp`），CI 只编译它。Go 打包与 `pack.mjs` 的等价性由 `go test ./cmd/robotgo-mcp` 里的 `TestWebmailPackMatchesPackMjs` 检查，PATH 上没有 `node` 时这条会跳过。

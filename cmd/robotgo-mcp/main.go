@@ -415,6 +415,12 @@ func main() {
 		stop()
 		os.Exit(code)
 	}
+	if len(args) > 0 && args[0] == "webmail" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := runWebmail(ctx, args[1:], os.Stdout, os.Stderr, egoRunEnv{Getenv: os.Getenv, ReadFile: os.ReadFile})
+		stop()
+		os.Exit(code)
+	}
 	if len(args) > 0 && args[0] == "ego-script-recovery" {
 		os.Exit(runEgoScriptRecovery(args[1:], os.Stdout, os.Stderr, completeDependencies(Dependencies{})))
 	}

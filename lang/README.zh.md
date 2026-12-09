@@ -779,6 +779,22 @@ export ROBOTGO_EGO_SCRIPT_TOKEN=...   # 脚本 bearer，不要写在命令行参
 - 退出码：0 成功；1 失败或没有启动；2 什么都没发出（参数错、源码超过 64 KiB、没有 token、地址不通或 401）；3 结果未知，包括按 Ctrl-C——它只停止等待，不会取消任务。
 - PARAMS 块里 `action` 为 `send` 的邮件源码，不带 `--confirmed` 就拒绝提交。只在用户确认发送之后才加。
 
+要一步完成发信模板（`docs/ego-webmail/webmail.mjs`，已编进程序）的填参和提交，用 `robotgo-mcp webmail`。它按 `docs/ego-webmail/pack.mjs` 的方式打包，像 `ego-run` 一样逐份提交，只打印终态和模板的 `M3X8_RESULT` 那一行：
+
+```sh
+./robotgo-mcp webmail probe --space 18 --request-id mail-probe-1
+./robotgo-mcp webmail compose --space 18 --subject-file s.txt --body-file b.txt \
+  --attach guide.md --attach notes.md --request-id mail-compose-1
+./robotgo-mcp webmail send --confirmed --space 18 --subject-file s.txt \
+  --body-file b.txt --attach guide.md --attach notes.md --request-id mail-send-1
+```
+
+- 选项：`--space`（必填）；`--subject-file`、`--body-file`（去掉末尾一个换行）；可重复的 `--attach`；`--site`、`--tab`；`--request-id`、`--timeout-seconds`、`--url` 与 `ego-run` 相同。`probe` 不带正文和附件；`send` 只打包附件名，并且要列出全部附件。
+- 不带 `--confirmed` 的 `send` 直接拒绝，什么都不发出。只在用户确认发送之后才加。
+- compose 的附件放不进一份 64 KiB 源码时，拆成几份依次提交。发出任何请求之前，stderr 打印 `robotgo-mcp webmail: request_id=<id> sources=<n>`；第 `i` 份的 request_id 是 `<id>-<i>`。输入不变时用同一个 `--request-id` 再跑，取回的是同一批任务；改了正文或附件就是新的一次。
+- stdout 每份两行：`state=<状态> exit_code=<n|unknown> request_id=<id>-<i> job_id=<id>`，然后是 `M3X8_RESULT {json}`。任务没有成功或没有结果行时，改为打印 `ego-run` 的完整输出。遇到失败或 `"ok":false` 就停，不再提交后面的份。
+- 退出码：0 每份结果都是 `"ok":true`；1 任务失败或结果为 `"ok":false`；2 什么都没发出（参数错、附件读不了或太大、`send` 没带 `--confirmed`、没有 token、地址不通或 401）；3 结果未知，包括按 Ctrl-C。
+
 私有状态保存在 `%APPDATA%\robotgo-mcp-ego-space`。`ego_tabs` 会复用身份匹配的 Space。如果 Ego 确认已保存的专用或临时 Space ID 不存在，本次调用可以创建一个独立的临时 Space，结果标注 `space_mode: "temporary"`。重启 RobotGo 后，须先调用 `ego_tabs` 再使用已保存的临时 Space。原专用 Space 的状态不动；被替换的临时身份和待写标记（如有）会归档。不会跨 Space 重放写入。临时 Space 创建结果不明时，`ego_tabs` 只在随机名称、唯一的 agent 所有 ID 和标签读取均通过核验后接回已创建的 Space，不会重试创建。只读调用因本次时限到期（20 秒上限，或调用方更早的截止时间）而失败时，返回 `reason: "timeout"`，可以再调一次。如果这次 `ego_tabs` 已经新建了替换用的临时 Space，则返回 `reason: "space_replaced_retry"`：再调一次 `ego_tabs`，只要该 Space 还在，就直接列出它，不会再新建。第二次仍然失败时，停下检查 Ego。Ego 单独重启后，可能把原专用 Space 的 ID 分给新的临时 Space；创建前该 ID 不存在、且随机名称和 agent 归属核验通过时接受。已保存的 ID 被 Ego 分给了其他 Space、且整个列表里都找不到保存的随机名称时，按 Space 不存在处理，不会打开占用它的 Space；如果该名称出现在别的 ID 下，仍然拒绝。Windows 开机已变化、身份不匹配，或列表无法读取或格式异常时不触发回退；桌面工具仍可用。未确认的写入会在该 Space 上保留写锁；不要重试、通过删除状态解锁或用桌面工具重做。要恢复写入，由用户先核对页面，再在 Ego 里关掉这个 Space；下一次 `ego_tabs` 会新建临时 Space，未确认的那次写入不会在新 Space 里重放。只有下面 `boot_changed` 的重置才需要手动移动状态文件。回到仅桌面模式时，停止服务并移除 `--ego` 再启动。
 
 `denied` 结果带固定的 `reason`，有下一步可做时再带 `hint`。`tab_not_web`、`tab_unavailable`、`tab_occupied`、`element_unavailable`、`page_changed`、`space_absent` 表示前置条件不满足、没有派发任何动作；`stopped` 表示停止文件生效；`page_busy` 表示动作发出之前页面 3 秒内没有响应（通常是页面在跑脚本），所以什么都没有发出，也没有加写锁，等几秒再调即可（`ego_tabs` 照常可用），例如 `{"hint":"The page is running a script and is not responding. Nothing was sent. Wait a few seconds and call again; ego_tabs still works.","reason":"page_busy","space_mode":"temporary","status":"denied"}`；`browser_or_guard` 是未归类的失败。`boot_changed` 表示保存 Space 之后 Windows 重启过。重置方法：停止服务，先核对未确认的写操作是否已经生效，把 `%APPDATA%\robotgo-mcp-ego-space` 里的 `space*.json`、`ego-write-pending`、`ego-temporary-write-pending`（存在的话）移到备份目录，保留 `native-jobs.jsonl`，再启动服务。
