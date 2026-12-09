@@ -37,7 +37,7 @@
    - `send` 的参数要列出全部附件名（`webmail send` 同样用 `--attach`，只取文件名）。
 3. **收件人由用户填写**（第 3 节）。`probe` 只报告 `recipientCount`。
 4. **`send` 只发一次。** 返回 `sent:'unknown'` 时不要重发，按本规程第 5 节第 4 条办。返回 `precheck_failed` 时，按 `reasons` 修正后重新 `compose`。
-   - `send` 可能被权限检查拦下（收件人不进对话，分类器有时会因此拒绝，有时放行；放行就照常往下走）。被拦时**不要 `handOff`**：先用 `listTaskSpaces()` 确认 Space 归 agent，不归就用 `takeOverTaskSpace(<spaceId>)` 收回（用户已确认发送或说过交还控制权，就算同意收回；被拦的只是 `send`，收回不受影响）；再把完整的 `send` 命令交给用户，请用户在输入框里以 `!` 开头运行。`--request-id` 每次换新的：同一个 id 只会拿回上一次的结果，不会重跑。
+   - `send` 由 agent 自己跑，跑之前用 `listTaskSpaces()` 确认 Space 归 agent，不归就用 `takeOverTaskSpace(<spaceId>)` 收回（用户已确认发送或说过交还控制权，就算同意收回）。本机放行规则把 `send` 设成了 `ask`，跑的时候会弹出权限确认框，由用户核对整条命令后批准；**不要 `handOff`，也不要先把命令交给用户用 `!` 运行**。用户在框里拒绝，就停下问用户原因：不要换写法重跑，也不要改用 `ego_script_start` 去点发送。没有弹框、而是被权限检查直接拒绝（本机没配这条规则）时，才把完整的 `send` 命令交给用户，请用户在输入框里以 `!` 开头运行。`--request-id` 每次换新的：同一个 id 只会拿回上一次的结果，不会重跑。
 5. 模板返回 `unsupported`、`ambiguous`、`precheck_failed`，且照提示修正后仍不行，才按本规程自己写脚本，并且仍然遵守第 2 节的隐私要求。
 
 ## 5. 点击、发送与结果确认
