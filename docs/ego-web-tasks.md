@@ -24,7 +24,7 @@
 
 1. 把页面所在的 TaskSpace 交给用户：`const task = await taskSpace(<id 或名称>); await task.handOff();`。到了要用户操作的那一步（登录页已打开；`compose` 完成、该填收件人了）就直接交，不要先问用户“要不要现在交给你”。
 2. 告诉用户要做什么，并写明：“做完回复我‘好了’，我就收回浏览器继续。”用户回复“好了”，就算同意你收回。
-3. 用户回复“好了”之后，用 `takeOverTaskSpace(<spaceId>)` 收回控制权。用户没有明确说可以继续之前，不要收回，也不要重试。`claimTaskSpace` 只用于本来就归用户的 Space，用之前同样要先征得用户同意。
+3. 用户回复“好了”之后，用 `takeOverTaskSpace(<spaceId>)` 收回控制权。这里的“回复”是交出之后用户发来的新消息：说完第 2 条的那一回合里，可以接着做不碰浏览器的事（整理文档、写邮件文件），但不论做了多少，都不能调用 `takeOverTaskSpace`、`webmail` 命令或任何操作这个 Space 的 `ego_script`；做完就结束本回合，等用户回复。用户没有明确说可以继续之前，不要收回，也不要重试。`claimTaskSpace` 只用于本来就归用户的 Space，用之前同样要先征得用户同意。
 4. 不确定控制权在谁手里时，先用 `listTaskSpaces()` 看 `ownership`。只在 `ownership === 'agent'` 的 Space 里点击和填写。
 
 ## 4. 发网页邮件
