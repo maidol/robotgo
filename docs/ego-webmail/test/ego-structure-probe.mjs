@@ -13,8 +13,9 @@
 //
 // The live script takes the Space over, reads the page, optionally clicks the
 // first template-matched save-draft control once, hands the Space back and
-// prints one line `M3X8_STRUCT {json}`. Page text is compared in-page only;
-// output contains bounded structure and counts, never text or field values.
+// prints one line `M3X8_STRUCT {json}`. Page text is filtered in-page; output
+// may include at most five short, digit-redacted save-hint candidates per class,
+// never account, recipient, subject, body, URL or unrestricted page text.
 
 import assert from 'node:assert/strict';
 
@@ -25,11 +26,23 @@ const KEYS = new Set([
   'draftProbe','candidateTotal','visibleCount','hiddenCount','candidates','inTemplateRoot','inProbeRoot',
   'exactDraftWord','inDraftScope','buttonLayer','selectedIsAncestor','templateRootCount','templateRoots','sendCount','sendHalves','topCount','bottomCount',
   'savedBefore','savedAfter','templateSavedBefore','templateSavedAfter','id','count','clickAttempted','clickPerformed','clickReason',
+  'samples','sample','saved','templateSaved','readFailed','newCandidates','changedCandidates','newCandidateTotal','changedCandidateTotal','filteredCount','truncated','text','beforeText','afterText',
+  'appearedSample','disappearedSample','changedSample','source','observerCount','observerStopped','draftScopeCount','draftButtonLayer','draftInRoot',
 ]);
 const SAFE = /^[A-Za-z0-9_:.\-]{0,40}$/;
 function check(v, path) {
   if (v === null || typeof v === 'boolean' || typeof v === 'number') return;
-  if (typeof v === 'string') { if (!SAFE.test(v)) throw new Error('unsafe string at ' + path); return; }
+  if (typeof v === 'string') {
+    const textPath = /^out\.draftProbe\.(?:newCandidates\[\d+\]\.text|changedCandidates\[\d+\]\.(?:beforeText|afterText))$/;
+    if (textPath.test(path)) {
+      if ([...v].length > 30 || v.includes('@') || /\d/.test(v) || !/(保存|草稿|saved)/i.test(v)) {
+        throw new Error('unsafe candidate text at ' + path);
+      }
+      return;
+    }
+    if (!SAFE.test(v)) throw new Error('unsafe string at ' + path);
+    return;
+  }
   if (Array.isArray(v)) { v.forEach((x, i) => check(x, path + '[' + i + ']')); return; }
   for (const [k, x] of Object.entries(v)) {
     if (!KEYS.has(k)) throw new Error('key not allowed: ' + path + '.' + k);
@@ -39,7 +52,7 @@ function check(v, path) {
 
 // pageProbe runs in the browser page and returns only a checked data object plus
 // a private click point for the host script. The point is never logged.
-function pageProbe(allowClick = false) {
+function pageProbe(allowClick = false, observeMutations = true) {
   const norm = s => String(s ?? '').replace(/[\s ​-‏‪-‮]+/g, '');
   const low = s => norm(s).toLowerCase();
   const own = el => norm([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue).join(''));
@@ -166,6 +179,97 @@ function pageProbe(allowClick = false) {
     return { saved, templateSaved };
   }
   const before = savedCounts();
+  const stateKey = '__m3x8W4T6Probe';
+  const toFields = fields(document, 'to');
+  const editorNodes = editors(document, subjects).map(x => x.el);
+  const protectedNodes = [
+    ...subjects, ...subjects.map(el => el.closest('.kZ0') || el),
+    ...toFields, ...toFields.map(el => el.closest('.js-component-emailcontainer') || el.closest('.kZ0') || el),
+    ...editorNodes, ...all(document, 'iframe.APP-editor-iframe'),
+  ].filter(Boolean);
+  const filteredNodes = new Set();
+  const markFiltered = el => { if (!filteredNodes.has(el)) filteredNodes.add(el); };
+  function candidateRaw(el) {
+    if (!el || !el.isConnected || !shown(el)) return null;
+    const raw = ownText(el);
+    if (!/(保存|草稿|saved)/i.test(raw)) return null;
+    if ([...raw].length > 30 || raw.includes('@') || protectedNodes.some(p => p === el || p.contains(el) || el.contains(p))) {
+      markFiltered(el);
+      return null;
+    }
+    return raw;
+  }
+  const baseline = new Map(allElements.map(el => [el, { visible: shown(el), text: candidateRaw(el) }]));
+  const records = new Map();
+  let observerCount = 0;
+  let startedAt = performance.now();
+  const sanitize = text => text.replace(/\d+/g, '#');
+  const sampleBucket = () => Math.min(20, Math.max(1, Math.ceil((performance.now() - startedAt) / 500)));
+  function visit(el, source, sample) {
+    if (!el || el.nodeType !== 1) return;
+    const visibleNow = shown(el), raw = visibleNow ? candidateRaw(el) : null, previous = baseline.get(el);
+    const existing = records.get(el);
+    if (existing) {
+      if (!visibleNow || !raw) {
+        if (existing.disappearedSample === null) existing.disappearedSample = sample;
+      } else if (existing.kind === 'changed') existing.afterText = sanitize(raw);
+      if (source === 'mutation') existing.source = source;
+      return;
+    }
+    if (!visibleNow || !raw) return;
+    const kind = !previous || !previous.visible ? 'new' : previous.text && previous.text !== raw ? 'changed' : '';
+    if (!kind) return;
+    if (kind === 'new') {
+      records.set(el, { kind, source, text: sanitize(raw), appearedSample: sample, disappearedSample: null });
+    } else {
+      records.set(el, { kind, source, beforeText: sanitize(previous.text), afterText: sanitize(raw), changedSample: sample, disappearedSample: null });
+    }
+  }
+  function visitTree(node, source, sample) {
+    if (node.nodeType === 1) {
+      visit(node, source, sample);
+      for (const el of node.querySelectorAll('*')) visit(el, source, sample);
+    } else if (node.parentElement) visit(node.parentElement, source, sample);
+  }
+  const observer = allowClick && observeMutations && typeof MutationObserver === 'function' ? new MutationObserver(mutations => {
+    observerCount += mutations.length;
+    const sample = sampleBucket();
+    for (const mutation of mutations) {
+      if (mutation.type === 'childList') {
+        for (const node of mutation.addedNodes) visitTree(node, 'mutation', sample);
+        for (const node of mutation.removedNodes) {
+          for (const [el, record] of records) {
+            if ((el === node || node.contains?.(el)) && record.disappearedSample === null) record.disappearedSample = sample;
+          }
+        }
+      } else if (mutation.type === 'characterData' && mutation.target.parentElement) {
+        visit(mutation.target.parentElement, 'mutation', sample);
+      }
+    }
+  }) : null;
+  const probeState = {
+    begin() { startedAt = performance.now(); return true; },
+    sample(sample) {
+      for (const el of document.querySelectorAll('*')) visit(el, 'sample', sample);
+      for (const [el, record] of records) {
+        if ((!shown(el) || !candidateRaw(el)) && record.disappearedSample === null) record.disappearedSample = sample;
+      }
+    },
+    finish() {
+      observer?.disconnect();
+      const list = [...records.values()];
+      const added = list.filter(x => x.kind === 'new');
+      const changed = list.filter(x => x.kind === 'changed');
+      return {
+        newCandidates: added.slice(0, 5).map(({ text, appearedSample, disappearedSample, source }) => ({ text, appearedSample, disappearedSample, source })),
+        changedCandidates: changed.slice(0, 5).map(({ beforeText, afterText, changedSample, disappearedSample, source }) => ({ beforeText, afterText, changedSample, disappearedSample, source })),
+        newCandidateTotal: added.length, changedCandidateTotal: changed.length,
+        filteredCount: filteredNodes.size, observerCount, observerStopped: !!observer,
+        truncated: added.length > 5 || changed.length > 5,
+      };
+    },
+  };
+  // Observation is attached only after one safe draft target is selected.
 
   // Existing probe root: smallest ancestor containing every visible send
   // label and an iframe. It is deliberately independent of template rootFor.
@@ -213,16 +317,30 @@ function pageProbe(allowClick = false) {
     };
   });
 
+  function selectDraft(root, inRoot) {
+    if (inRoot.items.length) return { ...inRoot, scopeCount: 0, inRoot: true, reason: 'root' };
+    const selector = '.nui-toolbar[role="toolbar"]';
+    for (let ancestor = root; ancestor; ancestor = ancestor.parentElement) {
+      const scopes = [ ...(ancestor.matches(selector) ? [ancestor] : []), ...all(ancestor, selector) ].filter(shown);
+      if (!scopes.length) continue;
+      if (scopes.length !== 1) return { items: [], layer: null, scopeCount: scopes.length, inRoot: false, reason: 'ambiguous_draft_scope' };
+      const found = buttonsWithLayer(scopes[0], 'draft');
+      return { ...found, scopeCount: 1, inRoot: false, reason: found.items.length ? 'ready' : 'no_draft_button' };
+    }
+    return { items: [], layer: null, scopeCount: 0, inRoot: false, reason: 'no_draft_scope' };
+  }
+  const selectedDraft = roots.length === 1 ? selectDraft(roots[0], draftByRoot[0]) : null;
   let clickAt = null;
-  let clickReason = 'root_count_not_one';
-  if (roots.length === 1) {
-    const draft = draftByRoot[0];
-    if (!draft.items.length) clickReason = 'no_draft_button';
-    else if (allowClick) {
-      const r = draft.items[0].getBoundingClientRect();
-      clickAt = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      clickReason = 'ready';
-    } else clickReason = 'offline_read_only';
+  let clickReason = selectedDraft?.reason ?? 'root_count_not_one';
+  if (selectedDraft?.items.length === 1 && allowClick) {
+    const r = selectedDraft.items[0].getBoundingClientRect();
+    clickAt = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    clickReason = 'ready';
+  } else if (selectedDraft?.items.length > 1) clickReason = 'ambiguous_draft_button';
+  else if (selectedDraft?.items.length === 1) clickReason = 'offline_read_only';
+  if (clickAt) {
+    window[stateKey] = probeState;
+    observer?.observe(document.body, { childList: true, subtree: true, characterData: true, characterDataOldValue: true });
   }
 
   const res = {
@@ -240,6 +358,18 @@ function pageProbe(allowClick = false) {
       savedAfter: before.saved,
       templateSavedBefore: before.templateSaved,
       templateSavedAfter: before.templateSaved,
+      samples: [],
+      newCandidates: [],
+      changedCandidates: [],
+      newCandidateTotal: 0,
+      changedCandidateTotal: 0,
+      filteredCount: 0,
+      truncated: false,
+      observerCount: 0,
+      observerStopped: false,
+      draftScopeCount: selectedDraft?.scopeCount ?? 0,
+      draftButtonLayer: selectedDraft?.layer ?? null,
+      draftInRoot: selectedDraft?.inRoot ?? false,
       clickAttempted: false,
       clickPerformed: false,
       clickReason,
@@ -299,7 +429,22 @@ function pageProbe(allowClick = false) {
   return { out: res, clickAt };
 }
 
-function savedProbe() {
+function beginProbe() {
+  return window.__m3x8W4T6Probe?.begin() ?? false;
+}
+
+function finishProbe() {
+  const state = window.__m3x8W4T6Probe;
+  if (!state) return {
+    newCandidates: [], changedCandidates: [], newCandidateTotal: 0, changedCandidateTotal: 0,
+    filteredCount: 0, observerCount: 0, observerStopped: false, truncated: false,
+  };
+  const result = state.finish();
+  delete window.__m3x8W4T6Probe;
+  return result;
+}
+
+function savedProbe(sample = 1) {
   const norm = s => String(s ?? '').replace(/[\s ​-‏‪-‮]+/g, '');
   const low = s => norm(s).toLowerCase();
   const ownText = el => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('');
@@ -322,25 +467,77 @@ function savedProbe() {
     const text = ownText(el);
     return shown(el) && (hit(text, exact) || has(text, part));
   }).length;
+  window.__m3x8W4T6Probe?.sample(sample);
   return { saved, templateSaved };
 }
 
 async function offlineCheck() {
   const { startBrowser } = await import('./harness.mjs');
   const browser = await startBrowser();
-  try {
-    const tab = await browser.openPage(`http://mail.163.com:${browser.port}/fixtures/netease.html?open`);
-    const response = await tab.page.cdp('Runtime.evaluate', {
-      expression: `(${pageProbe.toString()})(false)`, returnByValue: true, awaitPromise: true,
+  const evaluate = async (page, fn, ...args) => {
+    const params = args.map(value => JSON.stringify(value)).join(',');
+    const response = await page.cdp('Runtime.evaluate', {
+      expression: `(${fn.toString()})(${params})`, returnByValue: true, awaitPromise: true,
     });
-    if (response?.exceptionDetails) throw new Error('pageProbe failed in offline fixture');
-    const out = response?.result?.value?.out;
+    if (response?.exceptionDetails) throw new Error('offline page evaluation failed');
+    return response?.result?.value;
+  };
+  const counts = page => evaluate(page, () => ({ draftClicks: window.__m3x8.draftClicks, sendClicks: window.__m3x8.sendClicks }));
+  const doClickAndSamples = async (tab, observe, sampleCount) => {
+    const result = await evaluate(tab.page, pageProbe, true, observe);
+    const out = result?.out;
     if (!out) throw new Error('offline fixture returned no probe object');
+    assert.ok(result.clickAt, 'offline fixture did not yield a unique draft click target');
     check(out, 'out');
-    const candidates = out.draftProbe.candidates;
-    assert.equal(out.draftProbe.templateRootCount, 1);
-    assert.ok(candidates.some(c => c.exactDraftWord && !c.inTemplateRoot && c.inProbeRoot && c.inDraftScope && c.buttonLayer !== null));
-    process.stdout.write('offline pageProbe fixture assertions: passed\n');
+    out.draftProbe.clickAttempted = true;
+    out.draftProbe.clickReason = 'click_attempted';
+    await evaluate(tab.page, beginProbe);
+    await tab.page.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: result.clickAt.x, y: result.clickAt.y, button: 'left', clickCount: 1 });
+    await tab.page.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: result.clickAt.x, y: result.clickAt.y, button: 'left', clickCount: 1 });
+    out.draftProbe.clickPerformed = true;
+    out.draftProbe.clickReason = 'clicked_once';
+    for (let n = 1; n <= sampleCount; n++) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const after = await evaluate(tab.page, savedProbe, n);
+      const sample = { sample: n, saved: after.saved, templateSaved: after.templateSaved, readFailed: false };
+      out.draftProbe.samples.push(sample);
+      out.draftProbe.savedAfter = after.saved;
+      out.draftProbe.templateSavedAfter = after.templateSaved;
+      check(out, 'out');
+    }
+    Object.assign(out.draftProbe, await evaluate(tab.page, finishProbe));
+    check(out, 'out');
+    return out;
+  };
+  try {
+    const structure = await browser.openPage(`http://mail.163.com:${browser.port}/fixtures/netease.html?open`);
+    const structureOut = (await evaluate(structure.page, pageProbe, false))?.out;
+    if (!structureOut) throw new Error('offline fixture returned no structure probe');
+    check(structureOut, 'out');
+    assert.equal(structureOut.draftProbe.templateRootCount, 1);
+    assert.ok(structureOut.draftProbe.candidates.some(c => c.exactDraftWord && !c.inTemplateRoot && c.inProbeRoot && c.inDraftScope && c.buttonLayer !== null));
+
+    const flash = await browser.openPage(`http://mail.163.com:${browser.port}/fixtures/netease.html?open&trackDraft&draftFlash`);
+    const out = await doClickAndSamples(flash, true, 20);
+    assert.equal(out.draftProbe.draftScopeCount, 1);
+    assert.equal(out.draftProbe.draftInRoot, false);
+    assert.ok(out.draftProbe.draftButtonLayer !== null);
+    assert.equal(out.draftProbe.clickPerformed, true);
+    assert.equal(out.draftProbe.samples.length, 20);
+    assert.ok(out.draftProbe.samples.every((s, i) => s.sample === i + 1 && !s.readFailed));
+    assert.equal(out.draftProbe.newCandidateTotal, 1);
+    assert.deepEqual(out.draftProbe.newCandidates[0], {
+      text: '已存入草稿', appearedSample: 1, disappearedSample: 1, source: 'mutation',
+    });
+    assert.deepEqual(await counts(flash.page), { draftClicks: 1, sendClicks: 0 });
+
+    const noObserver = await browser.openPage(`http://mail.163.com:${browser.port}/fixtures/netease.html?open&trackDraft&draftFlash`);
+    const mutant = await doClickAndSamples(noObserver, false, 1);
+    const mutantCaughtHint = mutant.draftProbe.newCandidates.some(c => c.text === '已存入草稿');
+    assert.equal(mutantCaughtHint, false);
+    assert.throws(() => assert.ok(mutantCaughtHint, 'transient hint was not captured without MutationObserver'), /transient hint was not captured without MutationObserver/);
+    assert.deepEqual(await counts(noObserver.page), { draftClicks: 1, sendClicks: 0 });
+    process.stdout.write('offline pageProbe fixture and no-observer mutation assertions: passed\n');
   } finally {
     await browser.close();
   }
@@ -383,6 +580,7 @@ try {
       out.draftProbe.clickAttempted = true;
       out.draftProbe.clickReason = 'click_attempted';
       check(out, 'out');
+      await page.evaluate(${beginProbe.toString()});
       try {
         await page.mouse.click(clickAt.x, clickAt.y, { label: 'Click save draft once' });
         out.draftProbe.clickPerformed = true;
@@ -390,17 +588,25 @@ try {
       } catch {
         out.draftProbe.clickReason = 'click_outcome_unknown';
       }
-      for (let n = 0; n < 20; n++) {
+      for (let n = 1; n <= 20; n++) {
         await new Promise(resolve => setTimeout(resolve, 500));
         try {
-          const after = await page.evaluate(${savedProbe.toString()});
+          const after = await page.evaluate(${savedProbe.toString()}, n);
+          out.draftProbe.samples.push({ sample: n, saved: after.saved, templateSaved: after.templateSaved, readFailed: false });
           out.draftProbe.savedAfter = after.saved;
           out.draftProbe.templateSavedAfter = after.templateSaved;
           check(out, 'out');
         } catch {
+          out.draftProbe.samples.push({ sample: n, readFailed: true });
           out.draftProbe.clickReason = 'post_click_read_failed';
-          break;
+          check(out, 'out');
         }
+      }
+      try {
+        Object.assign(out.draftProbe, await page.evaluate(${finishProbe.toString()}));
+        check(out, 'out');
+      } catch {
+        out.draftProbe.clickReason = 'post_click_read_failed';
       }
     }
   }
