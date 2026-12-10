@@ -30,6 +30,7 @@ export const MUTANTS = [
   { name: 'draft-scope-fallback', with: 'return null;', expect: ['#36'] },
   { name: 'draft-scope-search', with: 'const visibleScopes = () => all(document, selector).filter(shown);', expect: ['#36'] },
   { name: 'bars-inside', target: 'fixture', with: 'const barsInside = false;', expect: ['#24'] },
+  { name: 'saved-163', with: '', expect: ['#40'] },
 ];
 
 function mutate(src, m) {

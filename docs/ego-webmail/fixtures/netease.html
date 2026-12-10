@@ -33,6 +33,7 @@ iframe.APP-editor-iframe{width:540px;height:320px;border:1px solid #ccc}
      lines in place), gap (with fill: the lines are <p> paragraphs with an empty
      one between them, which innerText reads as extra blank lines),
      success=5s (发送成功 after 4.5 s instead of 0.5 s), draftFlash (a fictional save hint appears for 200 ms after draft click),
+     draftHint=163 (after a draft click, the real 163 hint 邮件已于12:34成功保存到草稿箱 shows for 4.5 s),
      login (sign-in form in a cross-origin iframe, no password field in this
      document), upload=connfail (the entry ends with 服务器连接错误，请重试),
      upload=retry (an unlisted failure text with 删除 and 续传 links beside it).
@@ -128,6 +129,17 @@ function composer() {
       tip.textContent = '已存入草稿';
       toolbar.append(tip);
       setTimeout(() => tip.remove(), 200);
+      return;
+    }
+    if (q.get('draftHint') === '163') {
+      setTimeout(() => {
+        const tip = document.createElement('div');
+        tip.className = 'nui-tips';
+        tip.style.cssText = 'position:fixed;top:40px';
+        tip.textContent = '邮件已于12:34成功保存到草稿箱';
+        document.body.append(tip);
+        setTimeout(() => tip.remove(), 4500);
+      }, 300);
       return;
     }
     setTimeout(() => toolbar.insertAdjacentHTML('beforeend', '<span class="tip">草稿保存成功</span>'), 300);

@@ -87,7 +87,7 @@ const WORDS = {
   uploadBusy: ['上传中', 'Uploading'],
   uploadFail: ['上传失败', 'Upload failed'],
   uploadRetry: ['续传', '重试', '重新上传', 'Retry'],
-  saved: ['已保存', '保存成功', 'Saved', 'Draft saved'],
+  saved: ['已保存', '保存成功', /*M:saved-163*/'成功保存', /*/M*/'Saved', 'Draft saved'],
   success: ['发送成功', '已发送', '邮件已发送', 'Message sent', 'Sent'],
   failure: ['发送失败', 'Failed to send', "couldn't be sent"],
   dialog: ['[role=dialog]', '[role=alertdialog]', '.nui-msgbox'],

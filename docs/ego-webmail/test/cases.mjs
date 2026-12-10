@@ -327,6 +327,18 @@ export const cases = [
     checkExpect: { draftClicks: 0, sendClicks: 0 },
   },
   {
+    id: '#40', title: 'netease: the real 163 save hint (成功保存到草稿箱) counts as draftSaved',
+    fixture: 'netease.html', host: 'mail.163.com', query: 'open&trackDraft=1&draftHint=163',
+    params: { action: 'compose', subject: SUBJECT, body: BODY },
+    expect: {
+      ok: true, action: 'compose', opened: false, wrote: { subject: true, body: true },
+      uploadedNow: [], draftSaved: true,
+      probe: { ...netease, composeOpen: true, recipientCount: 0, subjectLength: SUBJECT.length, bodyLength: BODY.length, attachments: [] },
+    },
+    check: async ctx => ({ draftClicks: (await ctx.fixture()).draftClicks, sendClicks: (await ctx.fixture()).sendClicks }),
+    checkExpect: { draftClicks: 1, sendClicks: 0 },
+  },
+  {
     id: '#30', title: 'netease: only the to row counts, not the cc and bcc rows',
     fixture: 'netease.html', host: 'mail.163.com', query: 'open&chips=2&cc=1&bcc=1', params: { action: 'probe' },
     expect: {
