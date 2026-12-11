@@ -709,7 +709,7 @@ When typing long strings, typing key by key can be slow and subject to IME, auto
 
 By default, `robotgo-mcp` protects against accidental keystrokes into windows hosting developer or administrative sessions. Each time `key`, `type`, or `hold_key` is about to execute, the server checks the title of the currently focused foreground window. If the title contains any protected substring (case-insensitive substring match), the keyboard action is refused, preventing automated keystrokes from closing developer tools or injecting unintended commands:
 
-- **Default protected window list**: `Visual Studio Code`, `PowerShell`, `Command Prompt`, `命令提示符`, `cmd.exe`, `Windows Terminal`, `Remote Desktop`, `远程桌面连接`, `PuTTY`, `MobaXterm`.
+- **Default protected window list**: `Visual Studio Code`, `PowerShell`, `Command Prompt`, `命令提示符`, `cmd.exe`, `Windows Terminal`, `Remote Desktop`, `远程桌面连接`, `PuTTY`, `MobaXterm`, `WindTerm`.
 - **Customizing the list**: Use `--protected-windows` with a comma-separated list of substrings to override the default list:
   ```sh
   robotgo-mcp --protected-windows "Visual Studio Code,PowerShell,MyApp"

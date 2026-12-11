@@ -5,6 +5,8 @@
 
 ### Fixed
 
+- [FIX] robotgo-mcp: key chords accept modifier names in any letter case (`CTRL+L`, `Ctrl+Shift+S`) and `win` / `windows` as the Windows key (same as `super`); before, models that sent `CTRL` or `win` got `cuse: unknown modifier`.
+- [SECURITY] robotgo-mcp: `WindTerm` joins the default protected window list, so keyboard actions are refused while a WindTerm terminal has focus.
 - [NEW] robotgo-mcp: add `batch` tool for multi-action execution in a single round-trip with strict pre-validation, max 20 actions, max 30s total wait, and optional trailing screenshot/zoom.
 - [NEW] robotgo-mcp: add long-text clipboard paste (`--paste-threshold`, default 20 runes, 0 disables). Types longer than threshold write to clipboard, send paste chord (`ctrl+v` / `cmd+v`), and restore previous clipboard text after ~150ms without falling back on failure.
 - [SECURITY] robotgo-mcp: add protected windows guard (`--protected-windows`). Keyboard actions (`key`, `type`, `hold_key`) are refused when the focused foreground window matches protected developer/terminal titles (e.g. `Visual Studio Code`, `PowerShell`, `Command Prompt`, `Windows Terminal`, `Remote Desktop`, `PuTTY`, `MobaXterm`). Non-keyboard actions like clicks remain allowed so targets can be focused first. Disabled with `--protected-windows=`.

@@ -29,11 +29,19 @@ var keyNames = buildKeyNames()
 // which models send more often than the xdotool spelling.
 var lowerKeyNames = buildLowerKeyNames(keyNames)
 
+// modifierNames is keyed by lowercase name; lookupModifier accepts any letter
+// case, so "CTRL", "Ctrl" and "ctrl" all work. "win" and "windows" name the
+// Windows key, which the backend calls "cmd", the same as "super".
 var modifierNames = map[string]string{
-	"ctrl": "ctrl", "Ctrl": "ctrl", "Control": "ctrl", "control": "ctrl",
-	"shift": "shift", "Shift": "shift",
-	"alt": "alt", "Alt": "alt",
-	"super": "cmd", "Super": "cmd", "meta": "cmd", "Meta": "cmd", "cmd": "cmd", "Cmd": "cmd",
+	"ctrl": "ctrl", "control": "ctrl",
+	"shift": "shift",
+	"alt":   "alt",
+	"super": "cmd", "meta": "cmd", "cmd": "cmd", "win": "cmd", "windows": "cmd",
+}
+
+func lookupModifier(name string) (string, bool) {
+	mapped, ok := modifierNames[strings.ToLower(name)]
+	return mapped, ok
 }
 
 func buildKeyNames() map[string]string {
@@ -114,7 +122,7 @@ func ParseChord(chord string) (key string, modifiers []string, err error) {
 		}
 	}
 	for _, part := range parts[:len(parts)-1] {
-		modifier, ok := modifierNames[part]
+		modifier, ok := lookupModifier(part)
 		if !ok {
 			return "", nil, fmt.Errorf("cuse: unknown modifier %q", part)
 		}

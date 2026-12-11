@@ -431,7 +431,7 @@ func (e *Executor) withModifiers(ctx context.Context, modifiers []string, action
 }
 
 func mapModifier(name string) (string, error) {
-	mapped, ok := modifierNames[name]
+	mapped, ok := lookupModifier(name)
 	if !ok {
 		return "", fmt.Errorf("cuse: unknown modifier %q", name)
 	}

@@ -47,6 +47,7 @@ var DefaultProtectedWindows = []string{
 	"远程桌面连接",
 	"PuTTY",
 	"MobaXterm",
+	"WindTerm",
 }
 
 // Gate centralizes the stop and audit checks used before each action.
