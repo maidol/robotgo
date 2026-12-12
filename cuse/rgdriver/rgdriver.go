@@ -14,6 +14,7 @@ package rgdriver
 import (
 	"errors"
 	"image"
+	"runtime"
 
 	"github.com/go-vgo/robotgo"
 	"github.com/go-vgo/robotgo/cuse"
@@ -49,7 +50,7 @@ var _ interface{ Access() error } = (*Driver)(nil)
 func New() *Driver {
 	return newWithBackend(backend{
 		getScreenSize: robotgo.GetScreenSize,
-		scaleF:        robotgo.ScaleF,
+		scaleF:        platformScale(runtime.GOOS, robotgo.ScaleF),
 		captureImg:    robotgo.CaptureImg,
 		move:          robotgo.Move,
 		location:      robotgo.Location,
@@ -65,6 +66,16 @@ func New() *Driver {
 		writeAll:      robotgo.WriteAll,
 		cmdV:          robotgo.CmdV,
 	})
+}
+
+// platformScale picks the driver's scale source. On Windows the screen size,
+// capture and cursor APIs of one process share a coordinate space, so no
+// factor applies; robotgo.ScaleF reports the foreground window's DPI there.
+func platformScale(goos string, system func(...int) float64) func(...int) float64 {
+	if goos == "windows" {
+		return func(...int) float64 { return 1 }
+	}
+	return system
 }
 
 func newWithBackend(b backend) *Driver { return &Driver{b: b} }

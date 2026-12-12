@@ -5,6 +5,7 @@
 
 ### Fixed
 
+- [FIX] robotgo-mcp: clicks no longer miss on Windows with display scaling (e.g. 150% landed at two thirds of the target). The server now declares Per-Monitor DPI awareness, so screenshots are at the display's physical resolution (still downscaled to the size limits), and prints `robotgo-mcp: warning: could not enable DPI awareness: ...` on stderr if that fails. The Cgo backend's Windows build is unverified: `robotgo.Move/Location` apply their own `ScaleF` scaling there, so it may still be off.
 - [FIX] robotgo-mcp: key chords accept modifier names in any letter case (`CTRL+L`, `Ctrl+Shift+S`) and `win` / `windows` as the Windows key (same as `super`); before, models that sent `CTRL` or `win` got `cuse: unknown modifier`.
 - [SECURITY] robotgo-mcp: `WindTerm` joins the default protected window list, so keyboard actions are refused while a WindTerm terminal has focus.
 - [NEW] robotgo-mcp: add `batch` tool for multi-action execution in a single round-trip with strict pre-validation, max 20 actions, max 30s total wait, and optional trailing screenshot/zoom.

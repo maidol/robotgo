@@ -427,6 +427,7 @@ func main() {
 	if len(args) > 0 && args[0] == "ego-script-journal" {
 		os.Exit(runEgoScriptJournal(args[1:], os.Stdout, os.Stderr, completeDependencies(Dependencies{})))
 	}
+	reportDPIAwareness(os.Stderr, enableDPIAwareness)
 	os.Exit(run(args, os.Stdin, os.Stdout, os.Stderr, Dependencies{}))
 }
 
