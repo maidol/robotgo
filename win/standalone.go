@@ -19,10 +19,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf16"
 	"unsafe"
 
 	"github.com/go-vgo/robotgo/pub"
+	"github.com/go-vgo/robotgo/win/internal/typetoken"
 	"github.com/tailscale/win"
 )
 
@@ -245,25 +245,34 @@ func PostKeyToggle(w WindowInfo, key, direction string, mods ...string) error {
 	return postKeySeq(keyTarget(win.HWND(w.ID)), vk, mvks, direction == "up")
 }
 
-// PostType types text into window w as WM_CHAR messages.
+// PostType types text into window w as WM_CHAR messages, sending control
+// characters ('\t', '\n', '\r', and "\r\n") as WM_KEYDOWN/WM_KEYUP pairs.
 func PostType(w WindowInfo, text string) error {
 	if w.ID == 0 {
 		return ErrNotFound
 	}
 	hwnd := keyTarget(win.HWND(w.ID))
-	for _, u := range utf16.Encode([]rune(charText(text))) {
-		if err := postMessage(hwnd, wmChar, uintptr(u), 1); err != nil {
-			return err
-		}
-		pub.MilliSleep(pub.KeySleep)
-	}
-	return nil
-}
-
-// charText maps newlines to '\r': Enter arrives as WM_CHAR 0x0D, while 0x0A
-// is Ctrl+Enter (linefeed), which edit controls ignore.
-func charText(text string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\r"), "\n", "\r")
+	var firstErr error
+	typetoken.Walk(
+		text,
+		func(vk uint16) bool {
+			if err := postKeyTap(hwnd, vk); err != nil {
+				firstErr = err
+				return false
+			}
+			return true
+		},
+		func(u uint16) bool {
+			if err := postMessage(hwnd, wmChar, uintptr(u), 1); err != nil {
+				firstErr = err
+				return false
+			}
+			return true
+		},
+		keyDelay,
+		controlKeyDelay,
+	)
+	return firstErr
 }
 
 // keyTarget uses the thread's focused control only when it belongs to hwnd.

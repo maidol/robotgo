@@ -16,8 +16,11 @@ package win
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
+	"unsafe"
 
+	"github.com/go-vgo/robotgo/pub"
 	"github.com/tailscale/win"
 )
 
@@ -351,5 +354,124 @@ func TestGetHWNDByPidInvalid(t *testing.T) {
 		if got := GetHWNDByPid(pid); got != 0 {
 			t.Errorf("GetHWNDByPid(%d): got %d, want 0", pid, got)
 		}
+	}
+}
+
+func TestTypeSendInputControlKeysAndSurrogates(t *testing.T) {
+	oldSend, oldSleepCtrl, oldKeySleep, oldCtrlSleep := sendInput, sleepControl, pub.KeySleep, pub.ControlKeySleep
+	t.Cleanup(func() {
+		sendInput, sleepControl, pub.KeySleep, pub.ControlKeySleep = oldSend, oldSleepCtrl, oldKeySleep, oldCtrlSleep
+	})
+	pub.KeySleep = 0
+	pub.ControlKeySleep = 80
+
+	type ev struct {
+		vk      uint16
+		scan    uint16
+		unicode bool
+		up      bool
+	}
+	var events []ev
+	var ctrlDelays []int
+	sendInput = func(nInputs uint32, pInputs unsafe.Pointer, cbSize int32) uint32 {
+		in := (*win.KEYBD_INPUT)(pInputs)
+		events = append(events, ev{
+			vk:      in.Ki.WVk,
+			scan:    in.Ki.WScan,
+			unicode: in.Ki.DwFlags&win.KEYEVENTF_UNICODE != 0,
+			up:      in.Ki.DwFlags&win.KEYEVENTF_KEYUP != 0,
+		})
+		return nInputs
+	}
+	sleepControl = func(ms int) { ctrlDelays = append(ctrlDelays, ms) }
+
+	// 8 runes: A(1), \t(2), 😀(3), \r(4), \n(5), B(6), \n(7), C(8).
+	n := Type("A\t😀\r\nB\nC")
+	if n != 8 {
+		t.Fatalf("Type returned %d, want 8", n)
+	}
+	tabScan, retScan := scanCode(win.VK_TAB), scanCode(win.VK_RETURN)
+	want := []ev{
+		{scan: 'A', unicode: true, up: false},
+		{scan: 'A', unicode: true, up: true},
+		{vk: win.VK_TAB, scan: tabScan, unicode: false, up: false},
+		{vk: win.VK_TAB, scan: tabScan, unicode: false, up: true},
+		{scan: 0xd83d, unicode: true, up: false},
+		{scan: 0xd83d, unicode: true, up: true},
+		{scan: 0xde00, unicode: true, up: false},
+		{scan: 0xde00, unicode: true, up: true},
+		{vk: win.VK_RETURN, scan: retScan, unicode: false, up: false},
+		{vk: win.VK_RETURN, scan: retScan, unicode: false, up: true},
+		{scan: 'B', unicode: true, up: false},
+		{scan: 'B', unicode: true, up: true},
+		{vk: win.VK_RETURN, scan: retScan, unicode: false, up: false},
+		{vk: win.VK_RETURN, scan: retScan, unicode: false, up: true},
+		{scan: 'C', unicode: true, up: false},
+		{scan: 'C', unicode: true, up: true},
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events = %+v\nwant     %+v", events, want)
+	}
+	if wantDelays := []int{80, 80, 80}; !reflect.DeepEqual(ctrlDelays, wantDelays) {
+		t.Fatalf("ctrlDelays = %v, want %v", ctrlDelays, wantDelays)
+	}
+}
+
+func TestTypePidPostMessageControlKeys(t *testing.T) {
+	oldPost, oldThread, oldNotPid := postMessageW, getWindowThreadProcessID, NotPid
+	oldSleepCtrl, oldKeySleep, oldCtrlSleep := sleepControl, pub.KeySleep, pub.ControlKeySleep
+	t.Cleanup(func() {
+		postMessageW, getWindowThreadProcessID, NotPid = oldPost, oldThread, oldNotPid
+		sleepControl, pub.KeySleep, pub.ControlKeySleep = oldSleepCtrl, oldKeySleep, oldCtrlSleep
+	})
+	NotPid = true
+	getWindowThreadProcessID = func(win.HWND, *uint32) uint32 { return 0 }
+	pub.KeySleep = 0
+	pub.ControlKeySleep = 80
+	sleepControl = func(int) {}
+
+	type msg struct{ hwnd, kind, wp uintptr }
+	var got []msg
+	postMessageW = func(args ...uintptr) (uintptr, uintptr, error) {
+		got = append(got, msg{args[0], args[1], args[2]})
+		return 1, 0, nil
+	}
+
+	if n := Type("a\t\r\nb", 42); n != 5 {
+		t.Fatalf("Type(pid) returned %d, want 5", n)
+	}
+	want := []msg{
+		{42, wmChar, 'a'},
+		{42, wmKeyDown, win.VK_TAB},
+		{42, wmKeyUp, win.VK_TAB},
+		{42, wmKeyDown, win.VK_RETURN},
+		{42, wmKeyUp, win.VK_RETURN},
+		{42, wmChar, 'b'},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("posted = %+v\nwant     %+v", got, want)
+	}
+}
+
+func TestTypeRuntimeControlKeySleep(t *testing.T) {
+	oldSend, oldSleepCtrl, oldKeySleep, oldCtrlSleep := sendInput, sleepControl, pub.KeySleep, pub.ControlKeySleep
+	t.Cleanup(func() {
+		sendInput, sleepControl, pub.KeySleep, pub.ControlKeySleep = oldSend, oldSleepCtrl, oldKeySleep, oldCtrlSleep
+	})
+	sendInput = func(nInputs uint32, _ unsafe.Pointer, _ int32) uint32 { return nInputs }
+	pub.KeySleep = 10
+	pub.ControlKeySleep = 80
+
+	var delays []int
+	sleepControl = func(ms int) { delays = append(delays, ms) }
+
+	Type("a\tb")
+	pub.ControlKeySleep = 125
+	Type("a\nb")
+	pub.ControlKeySleep = 0
+	Type("a\r\nb")
+
+	if want := []int{80, 125, 10}; !reflect.DeepEqual(delays, want) {
+		t.Fatalf("runtime ControlKeySleep delays = %v, want %v", delays, want)
 	}
 }

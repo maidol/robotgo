@@ -24,17 +24,48 @@ import (
 	"github.com/tailscale/win"
 )
 
-func TestCharText(t *testing.T) {
-	cases := map[string]string{
-		"ab":       "ab",
-		"a\nb":     "a\rb",
-		"a\r\nb":   "a\rb",
-		"a\rb\n\n": "a\rb\r\r",
+func TestPostTypeControlKeys(t *testing.T) {
+	oldPost, oldThread, oldSleep := postMessageW, getWindowThreadProcessID, pub.KeySleep
+	oldSleepCtrl, oldCtrlSleep := sleepControl, pub.ControlKeySleep
+	t.Cleanup(func() {
+		postMessageW, getWindowThreadProcessID, pub.KeySleep = oldPost, oldThread, oldSleep
+		sleepControl, pub.ControlKeySleep = oldSleepCtrl, oldCtrlSleep
+	})
+	getWindowThreadProcessID = func(win.HWND, *uint32) uint32 { return 0 }
+	pub.KeySleep = 0
+	pub.ControlKeySleep = 80
+	var ctrlDelays []int
+	sleepControl = func(ms int) { ctrlDelays = append(ctrlDelays, ms) }
+
+	type message struct{ hwnd, kind, key uintptr }
+	var got []message
+	postMessageW = func(args ...uintptr) (uintptr, uintptr, error) {
+		got = append(got, message{args[0], args[1], args[2]})
+		return 1, 0, nil
 	}
-	for in, want := range cases {
-		if got := charText(in); got != want {
-			t.Errorf("charText(%q) = %q, want %q", in, got, want)
-		}
+
+	w := WindowInfo{ID: 101}
+	if err := PostType(w, "a\t😀\r\nb\nc"); err != nil {
+		t.Fatalf("PostType: %v", err)
+	}
+	want := []message{
+		{101, wmChar, 'a'},
+		{101, wmKeyDown, win.VK_TAB},
+		{101, wmKeyUp, win.VK_TAB},
+		{101, wmChar, 0xd83d},
+		{101, wmChar, 0xde00},
+		{101, wmKeyDown, win.VK_RETURN},
+		{101, wmKeyUp, win.VK_RETURN},
+		{101, wmChar, 'b'},
+		{101, wmKeyDown, win.VK_RETURN},
+		{101, wmKeyUp, win.VK_RETURN},
+		{101, wmChar, 'c'},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("PostType posted = %+v\nwant              %+v", got, want)
+	}
+	if wantDelays := []int{80, 80, 80}; !reflect.DeepEqual(ctrlDelays, wantDelays) {
+		t.Fatalf("PostType ctrlDelays = %v, want %v", ctrlDelays, wantDelays)
 	}
 }
 

@@ -20,6 +20,9 @@ var (
 	MouseSleep = 0
 	// KeySleep set the key default millisecond sleep time
 	KeySleep = 10
+	// ControlKeySleep sets the default millisecond settle sleep after a control
+	// key (Tab/Enter) injected by Type. Values <= 0 fall back to KeySleep.
+	ControlKeySleep = 80
 
 	// DisplayID set the screen display id
 	DisplayID = -1
@@ -44,4 +47,13 @@ func SetDelay(d ...int) {
 
 	KeySleep = v
 	MouseSleep = v
+}
+
+// ControlKeyDelay returns the current millisecond settle sleep after a control
+// key (Tab/Enter) injected by Type, falling back to KeySleep when <= 0.
+func ControlKeyDelay() int {
+	if ControlKeySleep > 0 {
+		return ControlKeySleep
+	}
+	return KeySleep
 }

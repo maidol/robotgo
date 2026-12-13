@@ -20,6 +20,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/go-vgo/robotgo/pub"
+	"github.com/go-vgo/robotgo/win/internal/typetoken"
 	"github.com/tailscale/win"
 )
 
@@ -215,29 +216,94 @@ func keyDelay() {
 }
 
 func inputText(str string) error {
+	_, err := inputTextCount(str)
+	return err
+}
+
+func inputTextCount(str string) (int, error) {
 	switch GetBackend() {
 	case BackendHID:
-		for _, r := range str {
-			if err := hidRune(r); err != nil {
-				return err
+		n := 0
+		for len(str) > 0 {
+			tok := typetoken.Next(str)
+			str = str[tok.ConsumedBytes:]
+			if tok.Kind == typetoken.ControlKey {
+				if err := hidControlVK(tok.VK); err != nil {
+					return n, err
+				}
+				n += tok.ConsumedRunes
+				controlKeyDelay()
+				continue
 			}
+			if err := hidRune(tok.Rune); err != nil {
+				return n, err
+			}
+			n += tok.ConsumedRunes
 			keyDelay()
 		}
-		return nil
+		return n, nil
 	case BackendMessage:
 		hwnd, err := keyWindow()
 		if err != nil {
-			return err
+			return 0, err
 		}
-		for _, u := range utf16.Encode([]rune(str)) {
-			if err := postMessage(hwnd, wmChar, uintptr(u), 1); err != nil {
-				return err
-			}
-			keyDelay()
-		}
-		return nil
+		var firstErr error
+		n := typetoken.Walk(
+			str,
+			func(vk uint16) bool {
+				if err := postKeyTap(hwnd, vk); err != nil {
+					firstErr = err
+					return false
+				}
+				return true
+			},
+			func(u uint16) bool {
+				if err := postMessage(hwnd, wmChar, uintptr(u), 1); err != nil {
+					firstErr = err
+					return false
+				}
+				return true
+			},
+			keyDelay,
+			controlKeyDelay,
+		)
+		return n, firstErr
 	}
-	return sendUnicodeText(str, true)
+	var firstErr error
+	n := typetoken.Walk(
+		str,
+		func(vk uint16) bool {
+			if err := sendVK(vk, false); err != nil {
+				firstErr = err
+				return false
+			}
+			if err := sendVK(vk, true); err != nil {
+				firstErr = err
+				return false
+			}
+			return true
+		},
+		func(u uint16) bool {
+			if !sendUnicode(u, false) || !sendUnicode(u, true) {
+				firstErr = errSendInput
+				return false
+			}
+			return true
+		},
+		keyDelay,
+		controlKeyDelay,
+	)
+	return n, firstErr
+}
+
+// hidControlVK sends a layout-independent control virtual key (VK_TAB or
+// VK_RETURN) through the HID driver without modifiers.
+func hidControlVK(vk uint16) error {
+	pressed, err := pressKeys(hidKey, []uint16{vk})
+	if rerr := releaseKeys(hidKey, pressed); err == nil {
+		err = rerr
+	}
+	return err
 }
 
 // sendUnicodeText types str as SendInput Unicode events, stopping at the

@@ -26,3 +26,30 @@ func TestSetDelay(t *testing.T) {
 		t.Fatalf("SetDelay(): KeySleep, MouseSleep = %d, %d, want 10", KeySleep, MouseSleep)
 	}
 }
+
+func TestControlKeyDelayReadsRuntimeValue(t *testing.T) {
+	oldControl, oldKey := ControlKeySleep, KeySleep
+	t.Cleanup(func() {
+		ControlKeySleep, KeySleep = oldControl, oldKey
+	})
+
+	if got := ControlKeyDelay(); got != 80 {
+		t.Fatalf("default ControlKeyDelay() = %d, want 80", got)
+	}
+
+	ControlKeySleep = 120
+	if got := ControlKeyDelay(); got != 120 {
+		t.Fatalf("after runtime update to 120, ControlKeyDelay() = %d, want 120", got)
+	}
+
+	KeySleep = 15
+	ControlKeySleep = 0
+	if got := ControlKeyDelay(); got != 15 {
+		t.Fatalf("when ControlKeySleep == 0, ControlKeyDelay() = %d, want KeySleep (15)", got)
+	}
+
+	ControlKeySleep = -5
+	if got := ControlKeyDelay(); got != 15 {
+		t.Fatalf("when ControlKeySleep < 0, ControlKeyDelay() = %d, want KeySleep (15)", got)
+	}
+}

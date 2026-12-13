@@ -343,3 +343,78 @@ func TestInputKeyToggleImpliedShift(t *testing.T) {
 		t.Errorf("strokes = %+v\nwant %+v", *keys, want)
 	}
 }
+
+func TestHIDTypeControlKeysAndCRLF(t *testing.T) {
+	_, keys := fakeHID(t)
+	oldSend, oldSleepCtrl, oldCtrlSleep := sendInput, sleepControl, pub.ControlKeySleep
+	t.Cleanup(func() {
+		sendInput, sleepControl, pub.ControlKeySleep = oldSend, oldSleepCtrl, oldCtrlSleep
+	})
+	sendInput = func(nInputs uint32, _ unsafe.Pointer, _ int32) uint32 { return nInputs }
+	pub.ControlKeySleep = 80
+	var ctrlDelays []int
+	sleepControl = func(ms int) { ctrlDelays = append(ctrlDelays, ms) }
+
+	if n := Type("a\t\r\nb"); n != 5 {
+		t.Fatalf("Type under BackendHID returned %d, want 5", n)
+	}
+	a, tab, ret, b := scanCode('A'), scanCode(win.VK_TAB), scanCode(win.VK_RETURN), scanCode('B')
+	want := []hidKeyStroke{
+		{Code: a, State: hidKeyDown}, {Code: a, State: hidKeyUp},
+		{Code: tab, State: hidKeyDown}, {Code: tab, State: hidKeyUp},
+		{Code: ret, State: hidKeyDown}, {Code: ret, State: hidKeyUp},
+		{Code: b, State: hidKeyDown}, {Code: b, State: hidKeyUp},
+	}
+	if !reflect.DeepEqual(*keys, want) {
+		t.Fatalf("HID strokes = %+v\nwant          %+v", *keys, want)
+	}
+	if wantDelays := []int{80, 80}; !reflect.DeepEqual(ctrlDelays, wantDelays) {
+		t.Fatalf("HID ctrlDelays = %v, want %v", ctrlDelays, wantDelays)
+	}
+}
+
+func TestMessageBackendTypeControlKeys(t *testing.T) {
+	oldPost, oldThread, oldFg, oldSleep := postMessageW, getWindowThreadProcessID, getForegroundWindow, pub.KeySleep
+	oldSleepCtrl, oldCtrlSleep := sleepControl, pub.ControlKeySleep
+	t.Cleanup(func() {
+		postMessageW, getWindowThreadProcessID, getForegroundWindow, pub.KeySleep = oldPost, oldThread, oldFg, oldSleep
+		sleepControl, pub.ControlKeySleep = oldSleepCtrl, oldCtrlSleep
+		SetMessageTarget(WindowInfo{})
+		if err := SetBackend(BackendSendInput); err != nil {
+			t.Errorf("reset backend: %v", err)
+		}
+	})
+	type msg struct{ hwnd, kind, wp uintptr }
+	var got []msg
+	postMessageW = func(args ...uintptr) (uintptr, uintptr, error) {
+		got = append(got, msg{args[0], args[1], args[2]})
+		return 1, 0, nil
+	}
+	getWindowThreadProcessID = func(win.HWND, *uint32) uint32 { return 0 }
+	getForegroundWindow = func() win.HWND { return 7 }
+	pub.KeySleep = 0
+	pub.ControlKeySleep = 80
+	var ctrlDelays []int
+	sleepControl = func(ms int) { ctrlDelays = append(ctrlDelays, ms) }
+
+	if err := SetBackend(BackendMessage); err != nil {
+		t.Fatal(err)
+	}
+	if n := Type("a\t\r\nb"); n != 5 {
+		t.Fatalf("Type under BackendMessage returned %d, want 5", n)
+	}
+	want := []msg{
+		{7, wmChar, 'a'},
+		{7, wmKeyDown, win.VK_TAB},
+		{7, wmKeyUp, win.VK_TAB},
+		{7, wmKeyDown, win.VK_RETURN},
+		{7, wmKeyUp, win.VK_RETURN},
+		{7, wmChar, 'b'},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("message backend = %+v\nwant              %+v", got, want)
+	}
+	if wantDelays := []int{80, 80}; !reflect.DeepEqual(ctrlDelays, wantDelays) {
+		t.Fatalf("message ctrlDelays = %v, want %v", ctrlDelays, wantDelays)
+	}
+}

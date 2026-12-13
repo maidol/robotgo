@@ -23,7 +23,15 @@ import (
 	"unsafe"
 
 	"github.com/go-vgo/robotgo/pub"
+	"github.com/go-vgo/robotgo/win/internal/typetoken"
 	"github.com/tailscale/win"
+)
+
+const (
+	_ uint16 = typetoken.VKTab - win.VK_TAB
+	_ uint16 = win.VK_TAB - typetoken.VKTab
+	_ uint16 = typetoken.VKReturn - win.VK_RETURN
+	_ uint16 = win.VK_RETURN - typetoken.VKReturn
 )
 
 // NotPid, when true, makes the pid argument of the keyboard APIs be treated as
@@ -235,7 +243,7 @@ func sendVK(vk uint16, up bool) error {
 			DwFlags: flags,
 		},
 	}
-	if win.SendInput(1, unsafe.Pointer(&in), int32(unsafe.Sizeof(in))) != 1 {
+	if sendInput(1, unsafe.Pointer(&in), int32(unsafe.Sizeof(in))) != 1 {
 		return errSendInput
 	}
 	return nil
@@ -255,7 +263,7 @@ func sendUnicode(u uint16, up bool) bool {
 			DwFlags: flags,
 		},
 	}
-	return win.SendInput(1, unsafe.Pointer(&in), int32(unsafe.Sizeof(in))) == 1
+	return sendInput(1, unsafe.Pointer(&in), int32(unsafe.Sizeof(in))) == 1
 }
 
 // hwndByPid returns the main top-level window owned by pid: the first visible,
@@ -282,6 +290,8 @@ func hwndByPid(pid int) win.HWND {
 // Seams replaced in tests.
 var (
 	enumTopWindows = enumWindows
+	sendInput      = win.SendInput
+	sleepControl   = func(ms int) { pub.MilliSleep(ms) }
 	pidOfWindow    = windowPid
 	// isMainWindow skips hidden helper windows (IME, message-only, tooltips).
 	isMainWindow = func(hwnd win.HWND) bool {
@@ -567,12 +577,30 @@ func KeyPress(key string, args ...interface{}) error {
 	return KeyTap(key, args...)
 }
 
+func controlKeyDelay() {
+	sleepControl(pub.ControlKeyDelay())
+}
+
+// postKeyTap posts WM_KEYDOWN followed by WM_KEYUP for a single virtual key
+// without modifiers to hwnd.
+func postKeyTap(hwnd win.HWND, vk uint16) error {
+	if err := postKeySeq(hwnd, vk, nil, false); err != nil {
+		return err
+	}
+	keyDelay()
+	return postKeySeq(hwnd, vk, nil, true)
+}
+
 // Type types a string using Unicode key events, supporting any character
-// (including those not present on the current keyboard layout). An optional
-// first int argument is the target pid: when non-zero each character is posted
-// to that process's window as a WM_CHAR message, mirroring unicodeType() in
-// key/keypress_c.h; otherwise it is injected into the focused window via
-// SendInput. Set NotPid to pass an HWND instead of a pid.
+// (including those not present on the current keyboard layout). Control
+// characters '\t', '\n', '\r', and "\r\n" (folded into one Enter) are
+// dispatched as virtual-key events (VK_TAB / VK_RETURN) followed by
+// pub.ControlKeyDelay() milliseconds of settle sleep. An optional first int
+// argument is the target pid: when non-zero each character is posted to that
+// process's window as a WM_CHAR (or WM_KEYDOWN/WM_KEYUP for control keys)
+// message, mirroring unicodeType() in key/keypress_c.h; otherwise it is
+// injected into the focused window via SendInput. Set NotPid to pass an HWND
+// instead of a pid.
 //
 //	Type("hello")
 //	Type("hello", pid)
@@ -589,22 +617,25 @@ func Type(str string, args ...int) int {
 		if err != nil {
 			return 0
 		}
-		return typeRunes(str, func(u uint16) bool {
-			return postMessage(hwnd, wmChar, uintptr(u), 1) == nil
-		})
+		return typetoken.Walk(
+			str,
+			func(vk uint16) bool { return postKeyTap(hwnd, vk) == nil },
+			func(u uint16) bool { return postMessage(hwnd, wmChar, uintptr(u), 1) == nil },
+			keyDelay,
+			controlKeyDelay,
+		)
 	}
 	if GetBackend() != BackendSendInput {
-		// inputText applies the per-character KeySleep itself.
-		n := 0
-		for _, r := range str {
-			if InputType(string(r)) != nil {
-				return n
-			}
-			n++
-		}
+		n, _ := inputTextCount(str)
 		return n
 	}
-	return typeRunes(str, func(u uint16) bool { return sendUnicode(u, false) && sendUnicode(u, true) })
+	return typetoken.Walk(
+		str,
+		func(vk uint16) bool { return sendVK(vk, false) == nil && sendVK(vk, true) == nil },
+		func(u uint16) bool { return sendUnicode(u, false) && sendUnicode(u, true) },
+		keyDelay,
+		controlKeyDelay,
+	)
 }
 
 // typeRunes sends each rune of str as UTF-16 code units via send and returns
