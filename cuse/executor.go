@@ -535,10 +535,25 @@ func (e *Executor) usesPaste(text string) bool {
 }
 
 // pasteText puts text on the clipboard, sends the paste chord and restores the
-// previous clipboard text. It never falls back to typing: a failed paste may
-// already have inserted the text, and typing it again would duplicate it.
+// previous clipboard text. If the clipboard holds non-text data
+// (ErrClipboardNotText), it leaves the clipboard untouched, records the
+// fallback in the audit log, and falls back to typing character by character.
+// Once WriteClipboard or PasteKeys is attempted, it never falls back to typing:
+// a failed paste may already have inserted the text, and typing it again would
+// duplicate it.
 func (e *Executor) pasteText(text string) error {
 	old, readErr := e.driver.ReadClipboard()
+	if errors.Is(readErr, ErrClipboardNotText) {
+		if err := e.gate.Record("clipboard", map[string]any{
+			"name":      "type",
+			"clipboard": "preserved",
+			"fallback":  "type",
+			"reason":    "non_text",
+		}); err != nil {
+			return fmt.Errorf("cuse: audit clipboard: %w", err)
+		}
+		return e.driver.Type(text)
+	}
 	if err := e.driver.WriteClipboard(text); err != nil {
 		return fmt.Errorf("cuse: paste: write clipboard: %w", err)
 	}
@@ -546,11 +561,20 @@ func (e *Executor) pasteText(text string) error {
 	if pasteErr == nil {
 		time.Sleep(pasteSettle)
 	}
-	restored := readErr == nil && e.driver.WriteClipboard(old) == nil
-	if !restored {
+	if readErr != nil {
 		// The text is already sent; an audit failure here must not report the
 		// action as failed, or the model would type it a second time.
-		_ = e.gate.Record("clipboard", map[string]any{"name": "type", "clipboard": "not restored"})
+		_ = e.gate.Record("clipboard", map[string]any{
+			"name":      "type",
+			"clipboard": "not restored",
+			"reason":    "read_failed",
+		})
+	} else if e.driver.WriteClipboard(old) != nil {
+		_ = e.gate.Record("clipboard", map[string]any{
+			"name":      "type",
+			"clipboard": "not restored",
+			"reason":    "restore_failed",
+		})
 	}
 	if pasteErr != nil {
 		return fmt.Errorf("cuse: paste: send paste keys: %w", pasteErr)

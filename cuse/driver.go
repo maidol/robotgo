@@ -12,9 +12,14 @@
 package cuse
 
 import (
+	"errors"
 	"image"
 	"time"
 )
+
+// ErrClipboardNotText is returned by Driver.ReadClipboard when the clipboard
+// contains non-text data (such as an image or copied files) without a text format.
+var ErrClipboardNotText = errors.New("cuse: clipboard does not contain text")
 
 // Driver is the desktop surface used by the computer-use executor.
 type Driver interface {

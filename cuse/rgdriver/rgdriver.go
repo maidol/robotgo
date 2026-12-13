@@ -17,6 +17,7 @@ import (
 	"runtime"
 
 	"github.com/go-vgo/robotgo"
+	"github.com/go-vgo/robotgo/clipboard"
 	"github.com/go-vgo/robotgo/cuse"
 )
 
@@ -62,7 +63,7 @@ func New() *Driver {
 		scrollDir:     robotgo.ScrollDir,
 		getTitle:      robotgo.GetTitle,
 		checkAccess:   robotgo.CheckAccess,
-		readAll:       robotgo.ReadAll,
+		readAll:       clipboard.ReadText,
 		writeAll:      robotgo.WriteAll,
 		cmdV:          robotgo.CmdV,
 	})
@@ -134,7 +135,13 @@ func (d *Driver) KeyTap(key string, mods ...string) error {
 
 func (d *Driver) Type(text string) error { return d.b.typeStr(text) }
 
-func (d *Driver) ReadClipboard() (string, error) { return d.b.readAll() }
+func (d *Driver) ReadClipboard() (string, error) {
+	text, err := d.b.readAll()
+	if errors.Is(err, clipboard.ErrNotText) {
+		return "", cuse.ErrClipboardNotText
+	}
+	return text, err
+}
 
 func (d *Driver) WriteClipboard(text string) error { return d.b.writeAll(text) }
 

@@ -3,7 +3,11 @@ package cuse
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 type memoryClipboardDriver struct {
@@ -11,10 +15,14 @@ type memoryClipboardDriver struct {
 	clipboard      string
 	readErr        error
 	writeErr       error
+	writeErrFn     func(call int, text string) error
 	pasteKeysErr   error
+	readCalls      int
 	pasteKeysCalls int
 	typeCalls      int
 	writes         []string
+	typed          []string
+	events         []string
 }
 
 func newMemoryClipboardDriver(initial string) *memoryClipboardDriver {
@@ -25,6 +33,8 @@ func newMemoryClipboardDriver(initial string) *memoryClipboardDriver {
 }
 
 func (d *memoryClipboardDriver) ReadClipboard() (string, error) {
+	d.readCalls++
+	d.events = append(d.events, "read_clipboard")
 	if d.readErr != nil {
 		return "", d.readErr
 	}
@@ -33,6 +43,12 @@ func (d *memoryClipboardDriver) ReadClipboard() (string, error) {
 
 func (d *memoryClipboardDriver) WriteClipboard(text string) error {
 	d.writes = append(d.writes, text)
+	d.events = append(d.events, "write_clipboard")
+	if d.writeErrFn != nil {
+		if err := d.writeErrFn(len(d.writes), text); err != nil {
+			return err
+		}
+	}
 	if d.writeErr != nil {
 		return d.writeErr
 	}
@@ -42,11 +58,14 @@ func (d *memoryClipboardDriver) WriteClipboard(text string) error {
 
 func (d *memoryClipboardDriver) PasteKeys() error {
 	d.pasteKeysCalls++
+	d.events = append(d.events, "paste_keys")
 	return d.pasteKeysErr
 }
 
 func (d *memoryClipboardDriver) Type(text string) error {
 	d.typeCalls++
+	d.typed = append(d.typed, text)
+	d.events = append(d.events, "type")
 	return d.fakeDriver.Type(text)
 }
 
@@ -199,4 +218,253 @@ func TestPasteReadFailureStillPastesAndRecordsAudit(t *testing.T) {
 	if !found {
 		t.Fatalf("expected gate audit record with clipboard: not restored, got fields: %+v", gate.fields)
 	}
+}
+
+func clipboardAuditRecords(g *fakeGate) []map[string]any {
+	var out []map[string]any
+	recordIdx := 0
+	for _, call := range g.calls {
+		if !strings.HasPrefix(call, "record:") {
+			continue
+		}
+		if call == "record:clipboard" {
+			out = append(out, g.fields[recordIdx])
+		}
+		recordIdx++
+	}
+	return out
+}
+
+func TestPasteThreeClipboardStatesCallSequence(t *testing.T) {
+	const longText = "this text is longer than twenty unicode runes"
+
+	t.Run("non_text", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("untouched")
+		d.readErr = fmt.Errorf("win: %w", ErrClipboardNotText)
+		e, err := NewExecutor(d, gate, ScaleConfig{})
+		if err != nil {
+			t.Fatalf("new executor: %v", err)
+		}
+
+		res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+		if len(res) != 1 || res[0].Err != nil {
+			t.Fatalf("expected success, got: %+v", res)
+		}
+		wantEvents := []string{"read_clipboard", "type"}
+		if !reflect.DeepEqual(d.events, wantEvents) {
+			t.Fatalf("driver call sequence = %v, want %v", d.events, wantEvents)
+		}
+		if len(d.writes) != 0 || d.pasteKeysCalls != 0 || d.typeCalls != 1 {
+			t.Fatalf("writes=%v pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+		}
+		if len(d.typed) != 1 || d.typed[0] != longText {
+			t.Fatalf("typed = %q, want [%q]", d.typed, longText)
+		}
+		audits := clipboardAuditRecords(gate)
+		wantAudit := []map[string]any{{
+			"name":      "type",
+			"clipboard": "preserved",
+			"fallback":  "type",
+			"reason":    "non_text",
+		}}
+		if !reflect.DeepEqual(audits, wantAudit) {
+			t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("")
+		e, err := NewExecutor(d, gate, ScaleConfig{})
+		if err != nil {
+			t.Fatalf("new executor: %v", err)
+		}
+
+		res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+		if len(res) != 1 || res[0].Err != nil {
+			t.Fatalf("expected success, got: %+v", res)
+		}
+		wantEvents := []string{"read_clipboard", "write_clipboard", "paste_keys", "write_clipboard"}
+		if !reflect.DeepEqual(d.events, wantEvents) {
+			t.Fatalf("driver call sequence = %v, want %v", d.events, wantEvents)
+		}
+		if !reflect.DeepEqual(d.writes, []string{longText, ""}) || d.pasteKeysCalls != 1 || d.typeCalls != 0 {
+			t.Fatalf("writes=%q pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+		}
+		if audits := clipboardAuditRecords(gate); len(audits) != 0 {
+			t.Fatalf("unexpected clipboard audits for empty clipboard: %#v", audits)
+		}
+	})
+
+	t.Run("text", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("old")
+		e, err := NewExecutor(d, gate, ScaleConfig{})
+		if err != nil {
+			t.Fatalf("new executor: %v", err)
+		}
+
+		res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+		if len(res) != 1 || res[0].Err != nil {
+			t.Fatalf("expected success, got: %+v", res)
+		}
+		wantEvents := []string{"read_clipboard", "write_clipboard", "paste_keys", "write_clipboard"}
+		if !reflect.DeepEqual(d.events, wantEvents) {
+			t.Fatalf("driver call sequence = %v, want %v", d.events, wantEvents)
+		}
+		if !reflect.DeepEqual(d.writes, []string{longText, "old"}) || d.clipboard != "old" || d.pasteKeysCalls != 1 || d.typeCalls != 0 {
+			t.Fatalf("writes=%q clipboard=%q pasteKeys=%d type=%d", d.writes, d.clipboard, d.pasteKeysCalls, d.typeCalls)
+		}
+		if audits := clipboardAuditRecords(gate); len(audits) != 0 {
+			t.Fatalf("unexpected clipboard audits for text clipboard: %#v", audits)
+		}
+	})
+}
+
+type failOnKindGate struct {
+	*fakeGate
+	failKind string
+	failErr  error
+}
+
+func (g *failOnKindGate) Record(kind string, fields map[string]any) error {
+	_ = g.fakeGate.Record(kind, fields)
+	if kind == g.failKind {
+		return g.failErr
+	}
+	return nil
+}
+
+func TestPasteNonTextAuditFailurePreventsTyping(t *testing.T) {
+	auditErr := errors.New("disk full")
+	gate := &failOnKindGate{fakeGate: &fakeGate{}, failKind: "clipboard", failErr: auditErr}
+	d := newMemoryClipboardDriver("untouched")
+	d.readErr = ErrClipboardNotText
+	e, err := NewExecutor(d, gate, ScaleConfig{})
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+
+	res := e.Execute(context.Background(), []Action{{Name: "type", Text: "long text exceeding twenty runes"}})
+	if len(res) != 1 || !errors.Is(res[0].Err, auditErr) {
+		t.Fatalf("expected audit error %v, got %+v", auditErr, res)
+	}
+	if d.typeCalls != 0 || len(d.writes) != 0 || d.pasteKeysCalls != 0 {
+		t.Fatalf("driver invoked despite audit failure: type=%d writes=%v paste=%d", d.typeCalls, d.writes, d.pasteKeysCalls)
+	}
+}
+
+func TestPasteAuditReasonsForReadAndRestoreFailure(t *testing.T) {
+	const longText = "long text exceeding twenty runes"
+
+	t.Run("read_failed", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("old")
+		d.readErr = errors.New("open clipboard failed")
+		e, err := NewExecutor(d, gate, ScaleConfig{})
+		if err != nil {
+			t.Fatalf("new executor: %v", err)
+		}
+
+		res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+		if len(res) != 1 || res[0].Err != nil {
+			t.Fatalf("expected success, got %+v", res)
+		}
+		if !reflect.DeepEqual(d.writes, []string{longText}) || d.pasteKeysCalls != 1 || d.typeCalls != 0 {
+			t.Fatalf("writes=%q paste=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+		}
+		audits := clipboardAuditRecords(gate)
+		wantAudit := []map[string]any{{
+			"name":      "type",
+			"clipboard": "not restored",
+			"reason":    "read_failed",
+		}}
+		if !reflect.DeepEqual(audits, wantAudit) {
+			t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+		}
+	})
+
+	t.Run("restore_failed", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("old")
+		d.writeErrFn = func(call int, _ string) error {
+			if call == 2 {
+				return errors.New("restore write failed")
+			}
+			return nil
+		}
+		e, err := NewExecutor(d, gate, ScaleConfig{})
+		if err != nil {
+			t.Fatalf("new executor: %v", err)
+		}
+
+		res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+		if len(res) != 1 || res[0].Err != nil {
+			t.Fatalf("expected success, got %+v", res)
+		}
+		if !reflect.DeepEqual(d.writes, []string{longText, "old"}) || d.pasteKeysCalls != 1 || d.typeCalls != 0 {
+			t.Fatalf("writes=%q paste=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+		}
+		audits := clipboardAuditRecords(gate)
+		wantAudit := []map[string]any{{
+			"name":      "type",
+			"clipboard": "not restored",
+			"reason":    "restore_failed",
+		}}
+		if !reflect.DeepEqual(audits, wantAudit) {
+			t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+		}
+	})
+}
+
+func TestPasteNonTextStillEnforcesProtectedWindowAndTypeSettle(t *testing.T) {
+	const longText = "long text exceeding twenty runes"
+
+	t.Run("protected_window", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("untouched")
+		d.readErr = ErrClipboardNotText
+		d.foregroundTitle = "main.go - Visual Studio Code"
+		e, err := NewExecutor(d, gate, ScaleConfig{})
+		if err != nil {
+			t.Fatalf("new executor: %v", err)
+		}
+
+		res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+		if len(res) != 1 || res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "Visual Studio Code") {
+			t.Fatalf("expected protected window refusal, got %+v", res)
+		}
+		if d.readCalls != 0 || len(d.writes) != 0 || d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+			t.Fatalf("driver touched clipboard/keyboard on refusal: read=%d writes=%v paste=%d type=%d",
+				d.readCalls, d.writes, d.pasteKeysCalls, d.typeCalls)
+		}
+	})
+
+	t.Run("type_settle", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("untouched")
+		d.readErr = ErrClipboardNotText
+		e, err := NewExecutor(d, gate, ScaleConfig{})
+		if err != nil {
+			t.Fatalf("new executor: %v", err)
+		}
+		_, waits := attachFakeClock(e)
+
+		res := e.Execute(context.Background(), []Action{
+			{Name: "left_click", Coordinate: point(10, 10)},
+			{Name: "type", Text: longText},
+		})
+		for i, r := range res {
+			if r.Err != nil {
+				t.Fatalf("action %d failed: %v", i, r.Err)
+			}
+		}
+		if !reflect.DeepEqual(*waits, []time.Duration{DefaultTypeSettle}) {
+			t.Fatalf("waits = %v, want [%v]", *waits, DefaultTypeSettle)
+		}
+		if d.typeCalls != 1 || len(d.writes) != 0 || d.pasteKeysCalls != 0 {
+			t.Fatalf("type=%d writes=%v paste=%d", d.typeCalls, d.writes, d.pasteKeysCalls)
+		}
+	})
 }

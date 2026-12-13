@@ -2,8 +2,12 @@ package rgdriver
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"testing"
+
+	"github.com/go-vgo/robotgo/clipboard"
+	"github.com/go-vgo/robotgo/cuse"
 )
 
 func TestAccessPassesFalseAndMapsResult(t *testing.T) {
@@ -156,5 +160,37 @@ func TestScrollForwardsAmountAndDirection(t *testing.T) {
 	err := d.Scroll(7, "left")
 	if err != wantErr || gotAmount != 7 || len(gotArgs) != 1 || gotArgs[0] != "left" {
 		t.Fatalf("M2-RG-SCROLL: amount=%d args=%#v err=%v", gotAmount, gotArgs, err)
+	}
+}
+
+func TestReadClipboardMapsNotTextAndPreservesOthers(t *testing.T) {
+	otherErr := errors.New("clipboard locked")
+	cases := []struct {
+		name     string
+		text     string
+		err      error
+		wantText string
+		wantErr  error
+	}{
+		{"text", "hello", nil, "hello", nil},
+		{"empty", "", nil, "", nil},
+		{"non_text", "", clipboard.ErrNotText, "", cuse.ErrClipboardNotText},
+		{"wrapped_non_text", "", fmt.Errorf("win: %w", clipboard.ErrNotText), "", cuse.ErrClipboardNotText},
+		{"other_error", "", otherErr, "", otherErr},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newWithBackend(backend{
+				readAll: func() (string, error) { return tc.text, tc.err },
+			})
+			got, err := d.ReadClipboard()
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ReadClipboard err = %v, want %v", err, tc.wantErr)
+			}
+			if got != tc.wantText {
+				t.Fatalf("ReadClipboard text = %q, want %q", got, tc.wantText)
+			}
+		})
 	}
 }
