@@ -95,7 +95,7 @@ func TestRunSelfCheckFailureDoesNotReadStdinOrCreateExecutor(t *testing.T) {
 	reader := &readObserved{}
 	executorCalls := 0
 	deps := startupTestDeps(func(cuse.Driver) error { return errors.New("self-check failed") })
-	deps.NewExecutor = func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string, int) (commandExecutor, error) {
+	deps.NewExecutor = func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string, int, time.Duration) (commandExecutor, error) {
 		executorCalls++
 		return nil, errors.New("unexpected executor construction")
 	}

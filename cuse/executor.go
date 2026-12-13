@@ -33,18 +33,26 @@ var errExecutorClosed = errors.New("cuse: executor is closed")
 
 // Executor translates computer-use actions into Driver calls.
 type Executor struct {
-	mu               sync.Mutex
-	driver           Driver
-	gate             Gate
-	scaler           *Scaler
-	heldButtons      map[string]struct{}
-	protectedWindows []string
-	pasteThreshold   int
-	closed           bool
+	mu                sync.Mutex
+	driver            Driver
+	gate              Gate
+	scaler            *Scaler
+	heldButtons       map[string]struct{}
+	protectedWindows  []string
+	pasteThreshold    int
+	typeSettle        time.Duration
+	lastFocusActionAt time.Time // guarded by e.mu
+	now               func() time.Time
+	wait              func(context.Context, time.Duration) error
+	closed            bool
 }
 
 // DefaultPasteThreshold is the rune count above which type pastes instead of typing.
 const DefaultPasteThreshold = 20
+
+// DefaultTypeSettle is the minimum settle window between a focus-changing action
+// (click, drag, key press) and a subsequent type action.
+const DefaultTypeSettle = 80 * time.Millisecond
 
 // pasteSettle is how long the pasted text stays on the clipboard before it is restored.
 const pasteSettle = 150 * time.Millisecond
@@ -57,6 +65,15 @@ type Option func(*Executor)
 func WithPasteThreshold(threshold int) Option {
 	return func(e *Executor) {
 		e.pasteThreshold = threshold
+	}
+}
+
+// WithTypeSettle sets the minimum settle window between a focus-changing action
+// and a subsequent type action. Zero disables the settle wait; negative values
+// are rejected by NewExecutor.
+func WithTypeSettle(d time.Duration) Option {
+	return func(e *Executor) {
+		e.typeSettle = d
 	}
 }
 
@@ -89,11 +106,17 @@ func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig, opts ...Option) (*Ex
 		heldButtons:      make(map[string]struct{}),
 		protectedWindows: append([]string(nil), DefaultProtectedWindows...),
 		pasteThreshold:   DefaultPasteThreshold,
+		typeSettle:       DefaultTypeSettle,
+		now:              time.Now,
+		wait:             waitContext,
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(e)
 		}
+	}
+	if e.typeSettle < 0 {
+		return nil, errors.New("cuse: type settle must not be negative")
 	}
 	return e, nil
 }
@@ -131,6 +154,16 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 	if e.gate.Stopped() {
 		return failure(errors.New("cuse: execution stopped by gate"))
 	}
+	if action.Name == "type" && e.typeSettle > 0 && !e.lastFocusActionAt.IsZero() {
+		if remain := e.typeSettle - e.now().Sub(e.lastFocusActionAt); remain > 0 {
+			if err := e.wait(ctx, remain); err != nil {
+				return failure(err)
+			}
+			if e.gate.Stopped() {
+				return failure(errors.New("cuse: execution stopped by gate"))
+			}
+		}
+	}
 	var matchedItem string
 	if isKeyboardAction(action.Name) && len(e.protectedWindows) > 0 {
 		title := e.driver.ForegroundTitle()
@@ -165,10 +198,23 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 	if err != nil {
 		return failure(err)
 	}
+	if isFocusChangingAction(action.Name) {
+		e.lastFocusActionAt = e.now()
+	}
 	if result.Text == "" {
 		result.Text = "OK"
 	}
 	return result
+}
+
+func isFocusChangingAction(name string) bool {
+	switch name {
+	case "left_click", "right_click", "middle_click", "double_click", "triple_click",
+		"left_click_drag", "left_mouse_up", "key", "hold_key":
+		return true
+	default:
+		return false
+	}
 }
 
 func (e *Executor) validateAction(action Action) error {

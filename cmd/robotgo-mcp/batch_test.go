@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/go-vgo/robotgo/cuse"
 	"github.com/go-vgo/robotgo/cuse/mcpserver"
@@ -108,5 +109,73 @@ func TestDryRunSuppressesPaste(t *testing.T) {
 	defer driver.mu.Unlock()
 	if code != 0 || driver.inputCalls != 0 {
 		t.Fatalf("dry-run paste: code=%d inputs=%d", code, driver.inputCalls)
+	}
+}
+
+func TestParseConfigTypeSettle(t *testing.T) {
+	deps := completeDependencies(Dependencies{
+		Getenv: func(string) string { return "" },
+	})
+	base := []string{"--stop-file", "stop", "--audit-log", "audit"}
+
+	cfg, err := parseConfig(base, deps)
+	if err != nil {
+		t.Fatalf("default parseConfig failed: %v", err)
+	}
+	if cfg.typeSettle != cuse.DefaultTypeSettle {
+		t.Fatalf("default typeSettle = %v, want %v", cfg.typeSettle, cuse.DefaultTypeSettle)
+	}
+
+	cfg, err = parseConfig(append(append([]string(nil), base...), "--type-settle", "0"), deps)
+	if err != nil || cfg.typeSettle != 0 {
+		t.Fatalf("--type-settle 0: cfg=%v err=%v", cfg.typeSettle, err)
+	}
+
+	cfg, err = parseConfig(append(append([]string(nil), base...), "--type-settle", "150ms"), deps)
+	if err != nil || cfg.typeSettle != 150*time.Millisecond {
+		t.Fatalf("--type-settle 150ms: cfg=%v err=%v", cfg.typeSettle, err)
+	}
+
+	if _, err := parseConfig(append(append([]string(nil), base...), "--type-settle", "-1ms"), deps); err == nil || err.Error() != "robotgo-mcp: --type-settle must not be negative" {
+		t.Fatalf("negative --type-settle err = %v, want %q", err, "robotgo-mcp: --type-settle must not be negative")
+	}
+}
+
+func TestRunTypeSettleEndToEnd(t *testing.T) {
+	driver := &batchPasteTestDriver{}
+	deps := startupTestDeps(func(cuse.Driver) error { return nil })
+	deps.NewDriver = func() (cuse.Driver, error) { return driver, nil }
+
+	var capturedExecutor mcpserver.Executor
+	deps.NewServer = func(ctx context.Context, e mcpserver.Executor) *mcp.Server {
+		capturedExecutor = e
+		return mcpserver.NewServer(ctx, e)
+	}
+	deps.RunServer = func(ctx context.Context, _ *mcp.Server, _ io.Reader, _ io.Writer) error {
+		start := time.Now()
+		res := capturedExecutor.Execute(ctx, []cuse.Action{
+			{Name: "left_click", Coordinate: &cuse.Point{X: 10, Y: 10}},
+			{Name: "type", Text: "hi"},
+		})
+		elapsed := time.Since(start)
+		for i, r := range res {
+			if r.Err != nil {
+				t.Fatalf("action %d failed: %v", i, r.Err)
+			}
+		}
+		if elapsed < 30*time.Millisecond {
+			t.Fatalf("expected --type-settle 40ms to wait before type, elapsed=%v", elapsed)
+		}
+		return nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--stop-file", t.TempDir() + "/STOP",
+		"--audit-log", t.TempDir() + "/actions.jsonl",
+		"--type-settle", "40ms",
+	}, bytes.NewReader(nil), &stdout, &stderr, deps)
+	if code != 0 {
+		t.Fatalf("run failed: code=%d stderr=%q", code, stderr.String())
 	}
 }

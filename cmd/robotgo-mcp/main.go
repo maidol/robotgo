@@ -51,7 +51,7 @@ type Dependencies struct {
 	SelfCheck      func(cuse.Driver) error
 	OpenAudit      func(string) (io.WriteCloser, error)
 	NewGuard       func(guard.Config) (cuse.Gate, error)
-	NewExecutor    func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string, int) (commandExecutor, error)
+	NewExecutor    func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string, int, time.Duration) (commandExecutor, error)
 	NewServer      func(context.Context, mcpserver.Executor) *mcp.Server
 	RunServer      func(context.Context, *mcp.Server, io.Reader, io.Writer) error
 	ListenLoopback func(string) (net.Listener, error)
@@ -71,6 +71,7 @@ type config struct {
 	protectedWindows  []string
 	protectedDisable  bool
 	pasteThreshold    int
+	typeSettle        time.Duration
 	egoAuto           bool
 	egoScript         bool
 	initScriptJournal bool
@@ -136,7 +137,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	executor, err := deps.NewExecutor(driver, gate, cuse.ScaleConfig{MaxLongEdge: cfg.maxLongEdge, MaxPixels: 1920 * 1080}, cfg.protectedWindows, cfg.pasteThreshold)
+	executor, err := deps.NewExecutor(driver, gate, cuse.ScaleConfig{MaxLongEdge: cfg.maxLongEdge, MaxPixels: 1920 * 1080}, cfg.protectedWindows, cfg.pasteThreshold, cfg.typeSettle)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -225,8 +226,12 @@ func completeDependencies(deps Dependencies) Dependencies {
 		deps.NewGuard = func(cfg guard.Config) (cuse.Gate, error) { return guard.New(cfg) }
 	}
 	if deps.NewExecutor == nil {
-		deps.NewExecutor = func(driver cuse.Driver, gate cuse.Gate, cfg cuse.ScaleConfig, protectedWindows []string, pasteThreshold int) (commandExecutor, error) {
-			return cuse.NewExecutor(driver, gate, cfg, cuse.WithProtectedWindows(protectedWindows), cuse.WithPasteThreshold(pasteThreshold))
+		deps.NewExecutor = func(driver cuse.Driver, gate cuse.Gate, cfg cuse.ScaleConfig, protectedWindows []string, pasteThreshold int, typeSettle time.Duration) (commandExecutor, error) {
+			return cuse.NewExecutor(driver, gate, cfg,
+				cuse.WithProtectedWindows(protectedWindows),
+				cuse.WithPasteThreshold(pasteThreshold),
+				cuse.WithTypeSettle(typeSettle),
+			)
 		}
 	}
 	if deps.NewServer == nil {
@@ -257,6 +262,7 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 		auditLog:         deps.Getenv("ROBOTGO_MCP_AUDIT"),
 		protectedWindows: append([]string(nil), cuse.DefaultProtectedWindows...),
 		pasteThreshold:   cuse.DefaultPasteThreshold,
+		typeSettle:       cuse.DefaultTypeSettle,
 	}
 	var protectedWindowsFlag string
 	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
@@ -273,6 +279,7 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	flags.StringVar(&cfg.auditLog, "audit-log", cfg.auditLog, "append-only audit log")
 	flags.StringVar(&protectedWindowsFlag, "protected-windows", "", "comma-separated window title substrings to block keyboard input (empty to disable)")
 	flags.IntVar(&cfg.pasteThreshold, "paste-threshold", cfg.pasteThreshold, "type text longer than this many characters is pasted via the clipboard (0 disables)")
+	flags.DurationVar(&cfg.typeSettle, "type-settle", cfg.typeSettle, "minimum settle delay after focus-changing actions before type (0 disables)")
 	if err := flags.Parse(args); err != nil {
 		return config{}, fmt.Errorf("robotgo-mcp: %w", err)
 	}
@@ -305,6 +312,9 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	})
 	if cfg.pasteThreshold < 0 {
 		return config{}, fmt.Errorf("robotgo-mcp: --paste-threshold must not be negative")
+	}
+	if cfg.typeSettle < 0 {
+		return config{}, fmt.Errorf("robotgo-mcp: --type-settle must not be negative")
 	}
 	if cfg.transport != "stdio" && cfg.transport != "http" {
 		return config{}, fmt.Errorf("robotgo-mcp: unsupported transport %q", cfg.transport)
