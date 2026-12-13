@@ -17,8 +17,19 @@ import (
 	"unicode/utf16"
 )
 
+type toolKind int
+
+const (
+	toolTextOnly toolKind = iota
+	toolWayland
+	toolXclip
+	toolXsel
+	toolWSL
+)
+
 // tool describes a clipboard command line utility
 type tool struct {
+	kind        toolKind
 	paste, copy []string
 	// pastePrimary and copyPrimary are nil when the tool has no
 	// primary selection, the clipboard is used instead
@@ -37,19 +48,22 @@ var (
 
 	// Wayland, wl-clipboard
 	wlTool = &tool{
-		paste:        []string{"wl-paste", "--no-newline"},
+		kind:         toolWayland,
+		paste:        []string{"wl-paste", "--no-newline", "--type", "text/plain"},
 		copy:         []string{"wl-copy"},
-		pastePrimary: []string{"wl-paste", "--no-newline", "--primary"},
+		pastePrimary: []string{"wl-paste", "--no-newline", "--primary", "--type", "text/plain"},
 		copyPrimary:  []string{"wl-copy", "--primary"},
 	}
 	// X11
 	xclipTool = &tool{
+		kind:         toolXclip,
 		paste:        []string{"xclip", "-out", "-selection", "clipboard"},
 		copy:         []string{"xclip", "-in", "-selection", "clipboard"},
 		pastePrimary: []string{"xclip", "-out", "-selection", "primary"},
 		copyPrimary:  []string{"xclip", "-in", "-selection", "primary"},
 	}
 	xselTool = &tool{
+		kind:         toolXsel,
 		paste:        []string{"xsel", "--output", "--clipboard"},
 		copy:         []string{"xsel", "--input", "--clipboard"},
 		pastePrimary: []string{"xsel", "--output", "--primary"},
@@ -57,11 +71,13 @@ var (
 	}
 	// Android, Termux:API add-on
 	termuxTool = &tool{
+		kind:  toolTextOnly,
 		paste: []string{"termux-clipboard-get"},
 		copy:  []string{"termux-clipboard-set"},
 	}
 	// Windows Subsystem for Linux, uses the Windows clipboard
 	wslTool = &tool{
+		kind: toolWSL,
 		paste: []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 			"[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Get-Clipboard -Raw"},
 		copy:   []string{"clip.exe"},
@@ -70,6 +86,7 @@ var (
 	}
 	// tmux paste buffer, for terminal sessions without a display server
 	tmuxTool = &tool{
+		kind:  toolTextOnly,
 		paste: []string{"tmux", "save-buffer", "-"},
 		copy:  []string{"tmux", "load-buffer", "-"},
 	}
@@ -132,11 +149,15 @@ func decodeWSL(out []byte) string {
 	return string(bytes.TrimSuffix(out, []byte("\r\n")))
 }
 
-func getPasteCommand() *exec.Cmd {
-	args := current.paste
-	if Primary && current.pastePrimary != nil {
-		args = current.pastePrimary
+func pasteArgsFor(t *tool, primary bool) []string {
+	if primary && t.pastePrimary != nil {
+		return t.pastePrimary
 	}
+	return t.paste
+}
+
+func getPasteCommand() *exec.Cmd {
+	args := pasteArgsFor(current, Primary)
 	return exec.Command(args[0], args[1:]...)
 }
 
@@ -148,9 +169,36 @@ func getCopyCommand() *exec.Cmd {
 	return exec.Command(args[0], args[1:]...)
 }
 
+func readUnixText(t *tool, run cmdRunner, primary bool) (string, error) {
+	pasteArgs := pasteArgsFor(t, primary)
+	switch t.kind {
+	case toolWayland:
+		return readWaylandText(run, primary)
+	case toolXclip:
+		return readXclipText(run, pasteArgs, primary)
+	case toolXsel:
+		return readXselText(run, pasteArgs)
+	case toolWSL:
+		return readWSLText(run)
+	default:
+		return readTextOnly(run, pasteArgs, t.decode)
+	}
+}
+
+func readText() (string, error) {
+	if Unsupported || current == nil {
+		return "", errMissingCommands
+	}
+	return readUnixText(current, execCmdRunner, Primary)
+}
+
 func readAll() (string, error) {
 	if Unsupported || current == nil {
 		return "", errMissingCommands
+	}
+	switch current.kind {
+	case toolWayland, toolXclip, toolXsel:
+		return readAllFrom(readText)
 	}
 
 	out, err := getPasteCommand().Output()

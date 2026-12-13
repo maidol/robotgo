@@ -9,8 +9,8 @@
 // This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//go:build !windows
-// +build !windows
+//go:build !windows && !darwin && !freebsd && !linux && !netbsd && !openbsd && !solaris && !dragonfly
+// +build !windows,!darwin,!freebsd,!linux,!netbsd,!openbsd,!solaris,!dragonfly
 
 package clipboard
 

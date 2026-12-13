@@ -158,7 +158,107 @@ func TestMissingCommands(t *testing.T) {
 	if _, err := readAll(); err != errMissingCommands {
 		t.Errorf("readAll: got %v, want %v", err, errMissingCommands)
 	}
+	if _, err := readText(); err != errMissingCommands {
+		t.Errorf("readText: got %v, want %v", err, errMissingCommands)
+	}
 	if err := writeAll("x"); err != errMissingCommands {
 		t.Errorf("writeAll: got %v, want %v", err, errMissingCommands)
 	}
+}
+
+func TestWaylandToolPasteHasTypeFlag(t *testing.T) {
+	saved, savedPrimary := current, Primary
+	defer func() { current, Primary = saved, savedPrimary }()
+
+	wantClipboard := []string{"wl-paste", "--no-newline", "--type", "text/plain"}
+	wantPrimary := []string{"wl-paste", "--no-newline", "--primary", "--type", "text/plain"}
+	if !reflect.DeepEqual(wlTool.paste, wantClipboard) {
+		t.Fatalf("wlTool.paste = %q, want %q", wlTool.paste, wantClipboard)
+	}
+	if !reflect.DeepEqual(wlTool.pastePrimary, wantPrimary) {
+		t.Fatalf("wlTool.pastePrimary = %q, want %q", wlTool.pastePrimary, wantPrimary)
+	}
+
+	current = wlTool
+	Primary = false
+	if got := getPasteCommand().Args; !reflect.DeepEqual(got, wantClipboard) {
+		t.Fatalf("getPasteCommand(primary=false) = %q, want %q", got, wantClipboard)
+	}
+	Primary = true
+	if got := getPasteCommand().Args; !reflect.DeepEqual(got, wantPrimary) {
+		t.Fatalf("getPasteCommand(primary=true) = %q, want %q", got, wantPrimary)
+	}
+}
+
+func TestReadUnixTextDispatch(t *testing.T) {
+	t.Run("wayland_non_text", func(t *testing.T) {
+		run, calls := stubRunner(cmdResult{stdout: []byte("image/png\n")})
+		got, err := readUnixText(wlTool, run, false)
+		if !errors.Is(err, ErrNotText) || got != "" {
+			t.Fatalf("readUnixText(wlTool) = (%q, %v), want (\"\", ErrNotText)", got, err)
+		}
+		wantProbe := []string{"wl-paste", "--list-types"}
+		if len(*calls) != 1 || !reflect.DeepEqual((*calls)[0].args, wantProbe) {
+			t.Fatalf("calls = %+v, want single %q", *calls, wantProbe)
+		}
+	})
+
+	t.Run("xclip_primary_text", func(t *testing.T) {
+		run, calls := stubRunner(
+			cmdResult{stdout: []byte("TARGETS\nUTF8_STRING\n")},
+			cmdResult{stdout: []byte("sel")},
+		)
+		got, err := readUnixText(xclipTool, run, true)
+		if err != nil || got != "sel" {
+			t.Fatalf("readUnixText(xclipTool) = (%q, %v), want (%q, nil)", got, err, "sel")
+		}
+		wantProbe := []string{"xclip", "-out", "-selection", "primary", "-t", "TARGETS"}
+		wantPaste := []string{"xclip", "-out", "-selection", "primary"}
+		if len(*calls) != 2 || !reflect.DeepEqual((*calls)[0].args, wantProbe) || !reflect.DeepEqual((*calls)[1].args, wantPaste) {
+			t.Fatalf("calls = %+v, want [%q, %q]", *calls, wantProbe, wantPaste)
+		}
+	})
+
+	t.Run("xsel_empty_conservative_and_readAll_folded", func(t *testing.T) {
+		run, calls := stubRunner(cmdResult{stdout: nil})
+		got, err := readUnixText(xselTool, run, false)
+		if !errors.Is(err, ErrNotText) || got != "" {
+			t.Fatalf("readUnixText(xselTool) = (%q, %v), want (\"\", ErrNotText)", got, err)
+		}
+		wantPaste := []string{"xsel", "--output", "--clipboard"}
+		if len(*calls) != 1 || !reflect.DeepEqual((*calls)[0].args, wantPaste) {
+			t.Fatalf("calls = %+v, want single %q", *calls, wantPaste)
+		}
+		run2, _ := stubRunner(cmdResult{stdout: nil})
+		gotAll, errAll := readAllFrom(func() (string, error) { return readUnixText(xselTool, run2, false) })
+		if errAll != nil || gotAll != "" {
+			t.Fatalf("readAllFrom(xselTool) = (%q, %v), want (\"\", nil)", gotAll, errAll)
+		}
+	})
+
+	t.Run("wsl_non_text", func(t *testing.T) {
+		run, _ := stubRunner(cmdResult{stdout: []byte("N\r\n")})
+		if got, err := readUnixText(wslTool, run, false); !errors.Is(err, ErrNotText) || got != "" {
+			t.Fatalf("readUnixText(wslTool) = (%q, %v), want (\"\", ErrNotText)", got, err)
+		}
+	})
+
+	t.Run("tmux_and_termux_text_only", func(t *testing.T) {
+		for _, tc := range []struct {
+			tl   *tool
+			want []string
+		}{
+			{tmuxTool, []string{"tmux", "save-buffer", "-"}},
+			{termuxTool, []string{"termux-clipboard-get"}},
+		} {
+			run, calls := stubRunner(cmdResult{stdout: nil})
+			got, err := readUnixText(tc.tl, run, true)
+			if err != nil || got != "" {
+				t.Fatalf("readUnixText(%q) = (%q, %v), want (\"\", nil)", tc.want[0], got, err)
+			}
+			if len(*calls) != 1 || !reflect.DeepEqual((*calls)[0].args, tc.want) {
+				t.Fatalf("calls = %+v, want single %q", *calls, tc.want)
+			}
+		}
+	})
 }

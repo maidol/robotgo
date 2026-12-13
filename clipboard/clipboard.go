@@ -18,9 +18,10 @@ func ReadAll() (string, error) {
 	return readAll()
 }
 
-// ReadText reads text from the clipboard. Unlike ReadAll, on platforms that
-// inspect clipboard formats (currently Windows), it returns ErrNotText when
-// the clipboard is non-empty and has no text representation instead of "", nil.
+// ReadText reads text from the clipboard. Unlike ReadAll, on Windows, macOS,
+// and Linux (Wayland wl-paste, X11 xclip, WSL, and conservatively X11 xsel),
+// it returns ErrNotText when the clipboard holds non-text data without a text
+// representation instead of "", nil.
 func ReadText() (string, error) {
 	return readText()
 }

@@ -46,6 +46,10 @@ func readAll() (string, error) {
 	return string(out), nil
 }
 
+func readText() (string, error) {
+	return readDarwinText(execCmdRunner, pasteCmdArgs, utf8Env())
+}
+
 func writeAll(text string) error {
 	copyCmd := getCopyCommand()
 	copyCmd.Stdin = strings.NewReader(text)
