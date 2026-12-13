@@ -701,8 +701,9 @@ New clients should use `actions_json`, a JSON-encoded array. The server still ac
 When typing long strings, typing key by key can be slow and subject to IME, auto-numbering, or spell-checking interference in applications like Word/WPS.
 
 - **Threshold**: Strings longer than `--paste-threshold` characters (measured in unicode runes, default `20`) are automatically written to the system clipboard and pasted using `Ctrl+V` (`Cmd+V` on macOS).
-- **Clipboard Restoration**: The previous clipboard contents are read before pasting and restored after approximately 150ms. Note that user clipboard changes during this 150ms window may be overwritten, and only text contents can be restored.
-- **Failure Safety**: If clipboard write or paste fails, an error is returned and `type` does **not** fall back to character-by-character typing to prevent duplicate inputs.
+- **Non-Text Clipboard Preservation (Windows)**: On Windows, if the clipboard holds non-text data (such as a screenshot or copied files) without a text format, `type` leaves the clipboard untouched, records a `clipboard` audit entry (`clipboard: "preserved"`, `fallback: "type"`, `reason: "non_text"`), and falls back to character-by-character typing (`driver.Type`), still subject to `--type-settle` and the protected-window guard. Empty clipboards and clipboards containing text (including rich content that also has an image format) continue to use paste and restore.
+- **Clipboard Restoration & Audit**: When pasting, the previous clipboard text is read before pasting and restored after approximately 150ms. If reading or restoring fails, a `clipboard` audit entry is recorded with `clipboard: "not restored"` and `reason` (`"read_failed"` or `"restore_failed"`). Note that user clipboard changes during this 150ms window may be overwritten.
+- **Failure Safety**: Once clipboard write or paste is attempted, if either fails, an error is returned and `type` does **not** fall back to character-by-character typing to prevent duplicate inputs.
 - **Disabling**: Set `--paste-threshold 0` to disable clipboard paste and type all text character-by-character.
 
 ### Focus Settle and Control Keys in `type`

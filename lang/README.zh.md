@@ -670,7 +670,9 @@ touch "$stop_file"  # 紧急停止；删除该文件即可恢复
 
 ### 长文本粘贴输入
 
-- **阈值（`--paste-threshold`）**：当 `type` 文本长度超过 `--paste-threshold` 个字符（按 Unicode rune 计数，默认 `20`）时，自动写入系统剪贴板并通过 `Ctrl+V`（macOS 为 `Cmd+V`）粘贴，约 150ms 后尝试恢复原纯文本剪贴板内容；设为 `0` 禁用粘贴、一律逐字输入。粘贴失败时直接报错，不回退逐字输入以防重复。
+- **阈值（`--paste-threshold`）**：当 `type` 文本长度超过 `--paste-threshold` 个字符（按 Unicode rune 计数，默认 `20`）时，自动写入系统剪贴板并通过 `Ctrl+V`（macOS 为 `Cmd+V`）粘贴，约 150ms 后尝试恢复原纯文本剪贴板内容；设为 `0` 禁用粘贴、一律逐字输入。进入写剪贴板或粘贴后若失败则直接报错，不回退逐字输入以防重复。
+- **非文本剪贴板保护（Windows）**：在 Windows 上，若剪贴板当前仅含非文本内容（如截图、复制的文件，不含文本格式），`type` 会保持剪贴板不动，记录 `clipboard` 审计（`clipboard: "preserved"`、`fallback: "type"`、`reason: "non_text"`），并自动改道逐字输入（前置的 `--type-settle` 与受保护窗口检查照常生效）。剪贴板为空，或包含文本（含同时带文本和图片的富内容）时行为不变：照常粘贴并恢复原文本。
+- **恢复失败审计**：粘贴前读剪贴板失败或粘贴后写回原文本失败时，审计日志会记录 `clipboard: "not restored"` 及 `reason`（`read_failed` 或 `restore_failed`）。
 
 ### `type` 焦点稳定延迟与控制字符
 
