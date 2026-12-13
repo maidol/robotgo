@@ -25,6 +25,7 @@ const (
 var (
 	user32                     = windows.NewLazySystemDLL("user32.dll")
 	isClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	enumClipboardFormats       = user32.NewProc("EnumClipboardFormats")
 	openClipboard              = user32.NewProc("OpenClipboard")
 	closeClipboard             = user32.NewProc("CloseClipboard")
 	emptyClipboard             = user32.NewProc("EmptyClipboard")
@@ -84,25 +85,16 @@ func unlock(h uintptr) error {
 	return nil
 }
 
-// readTimeout bounds how long readAll retries a failed read.
-var readTimeout = time.Second
-
-// readAll retries the whole open-read-close cycle: right after a write,
-// clipboard listeners (clipboard history, RDP) can briefly take over and
-// GetClipboardData fails with ERROR_CLIPBOARD_NOT_OPEN.
+// readAll preserves legacy ReadAll semantics (non-text returns "", nil).
 func readAll() (string, error) {
-	return retryRead(readOnce)
+	return readAllFrom(readText)
 }
 
-func retryRead(read func() (string, error)) (string, error) {
-	limit := time.Now().Add(readTimeout)
-	for {
-		text, err := read()
-		if err == nil || time.Now().After(limit) {
-			return text, err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+// readText retries the whole open-read-close cycle: right after a write,
+// clipboard listeners (clipboard history, RDP) can briefly take over and
+// GetClipboardData fails with ERROR_CLIPBOARD_NOT_OPEN.
+func readText() (string, error) {
+	return retryRead(readOnce)
 }
 
 func readOnce() (string, error) {
@@ -115,8 +107,27 @@ func readOnce() (string, error) {
 	}
 	defer closeClipboard.Call()
 
-	if r, _, _ := isClipboardFormatAvailable.Call(cfUnicodetext); r == 0 {
+	r, _, _ := isClipboardFormatAvailable.Call(cfUnicodetext)
+	hasUnicode := r != 0
+	var firstFormat uintptr
+	var enumErr error
+	if !hasUnicode {
+		setLastError.Call(0)
+		var rawErr error
+		firstFormat, _, rawErr = enumClipboardFormats.Call(0)
+		if rawErr != nil && rawErr != syscall.Errno(0) {
+			enumErr = rawErr
+		}
+	}
+	kind, err := classifyClipboard(hasUnicode, firstFormat, enumErr)
+	if err != nil {
+		return "", err
+	}
+	switch kind {
+	case clipboardEmpty:
 		return "", nil
+	case clipboardNonText:
+		return "", ErrNotText
 	}
 
 	h, _, err := getClipboardData.Call(cfUnicodetext)
