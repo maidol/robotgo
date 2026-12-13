@@ -3,7 +3,14 @@
 <!--### RobotGo-->
 ## Unreleased
 
+### Breaking Changes
+
+- [CHANGE] win (pure-Go) backend: `Type`, `InputType`, and `PostType` now dispatch `\n`, `\r`, and `\r\n` (folded into a single Enter) as `VK_RETURN` virtual-key press/release events (and `\t` as `VK_TAB`) instead of `KEYEVENTF_UNICODE` / `WM_CHAR` characters. Typing a string containing `\n` into a dialog or single-line field (e.g., `type("x\n")` in a Save As dialog) now submits the dialog just like pressing Enter.
+
 ### Fixed
+
+- [FIX] win (pure-Go) backend: dispatch `\t`, `\n`, `\r`, and `\r\n` (folded into one Enter) as layout-independent virtual keys (`VK_TAB` / `VK_RETURN`) followed by `pub.ControlKeySleep` ms settle (default `80`, falling back to `pub.KeySleep` when `<= 0`) across SendInput, pid `PostMessageW`, HID, `BackendMessage`, and `PostType`, fixing dropped characters and ignored tabs/newlines after focus switches. Follow-up: the Cgo Windows backend (`key.go` / `key/keypress_c.h`) is unchanged because this environment has no Windows Cgo cross-toolchain (`no-mingw`).
+- [NEW] cuse / robotgo-mcp: add a focus-to-type settle window (`cuse.DefaultTypeSettle` = `80ms`, `cuse.WithTypeSettle`, CLI `--type-settle`, `0` disables) between focus-changing actions and subsequent `type` actions; settle runs before the protected-window guard so focus transitions landing during settle are caught.
 
 - [FIX] robotgo-mcp: clicks no longer miss on Windows with display scaling (e.g. 150% landed at two thirds of the target). The server now declares Per-Monitor DPI awareness, so screenshots are at the display's physical resolution (still downscaled to the size limits), and prints `robotgo-mcp: warning: could not enable DPI awareness: ...` on stderr if that fails. The Cgo backend's Windows build is unverified: `robotgo.Move/Location` apply their own `ScaleF` scaling there, so it may still be off.
 - [FIX] robotgo-mcp: key chords accept modifier names in any letter case (`CTRL+L`, `Ctrl+Shift+S`) and `win` / `windows` as the Windows key (same as `super`); before, models that sent `CTRL` or `win` got `cuse: unknown modifier`.

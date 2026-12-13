@@ -668,6 +668,15 @@ touch "$stop_file"  # 紧急停止；删除该文件即可恢复
 
 可用 `--stop-file PATH`、`--audit-log PATH` 覆盖路径，或设置 `ROBOTGO_MCP_STOP`、`ROBOTGO_MCP_AUDIT` 环境变量；命令行参数优先于环境变量。审计记录以追加方式写入；`type` 工具的文本内容不会写入审计日志。支持 Unix 权限的系统上，审计目录权限为 `0700`，日志文件权限为 `0600`。
 
+### 长文本粘贴输入
+
+- **阈值（`--paste-threshold`）**：当 `type` 文本长度超过 `--paste-threshold` 个字符（按 Unicode rune 计数，默认 `20`）时，自动写入系统剪贴板并通过 `Ctrl+V`（macOS 为 `Cmd+V`）粘贴，约 150ms 后尝试恢复原纯文本剪贴板内容；设为 `0` 禁用粘贴、一律逐字输入。粘贴失败时直接报错，不回退逐字输入以防重复。
+
+### `type` 焦点稳定延迟与控制字符
+
+- **焦点切换后稳定延迟（`--type-settle`）**：在可能切换焦点的动作（点击、拖拽、抬起鼠标、`key`、`hold_key`）之后紧跟 `type` 时，`robotgo-mcp` 会等待剩余的 `--type-settle` 时间窗（默认 `80ms`，设为 `0` 禁用）再执行输入。等待发生在受保护窗口检查之前，若焦点在等待期间切到受保护窗口，输入会被正常拦截。
+- **Windows 纯 Go 后端控制字符语义**：在 Windows 纯 Go 后端（`-tags win` / `-tags purego`）下，`Type` / `InputType` / `PostType` 会将 `\t` 作为 `VK_TAB`、将 `\n` / `\r` / `\r\n`（折叠为一次回车）作为 `VK_RETURN` 虚拟按键发送，随后等待 `pub.ControlKeySleep` 毫秒（默认 `80`，`<= 0` 时回退到 `pub.KeySleep`）。**注意**：由于 `\n` 现在会发送真实的回车键 `VK_RETURN`（而不再是 Unicode 字符事件），在单行输入框或「另存为」等对话框中执行 `type("x\n")` 会直接触发回车确认提交。
+
 ### HTTP 模式（远程）
 
 HTTP 模式只监听回环地址。`--transport` 默认是 `stdio`，启用 HTTP 时使用 `--transport http`。`--addr` 覆盖 `ROBOTGO_MCP_ADDR`，其默认值为 `127.0.0.1:7788`。非回环地址会被拒绝。启动服务的进程环境中必须设置至少 32 字节的 `ROBOTGO_MCP_TOKEN`；没有 token 命令行参数，token 也不会写入日志。
