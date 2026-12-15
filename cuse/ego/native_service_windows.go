@@ -25,14 +25,15 @@ import (
 // the exclusive journal lock and supply an account-private bounded workspace.
 // Close cancels the waiter and waits before the caller releases those handles.
 // Results stay readable in memory for resultTTL after a task finishes.
-func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File, workspace string, resultTTL time.Duration, ready func() bool, check func() error, logRecovery func(jobID, decision, reason string)) (*NativeService, func(), error) {
+func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File, workspace string, resultTTL time.Duration, ready func() bool, check func() error, logRecovery func(jobID, decision, reason string), logCleanup func(dir, reason string)) (*NativeService, func(), error) {
 	records, retired, err := restoreNativeJournalState(journal, logRecovery)
 	if err != nil {
 		return nil, nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	cleaner := newRunCleaner(logCleanup)
 	m := restoreNativeJobs(ctx, records, func(ctx context.Context, _, source string) nativeExecution {
-		return runNativeWorkspace(ctx, cli, workspace, source, ready)
+		return runNativeWorkspace(ctx, cli, workspace, source, ready, cleaner)
 	})
 	m.ready, m.check, m.journal, m.resultTTL, m.retired = ready, check, journal, resultTTL, retired
 	return &NativeService{jobs: m}, func() {
@@ -52,7 +53,7 @@ func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File,
 	}, nil
 }
 
-func runNativeWorkspace(ctx context.Context, cli, workspace, source string, ready func() bool) nativeExecution {
+func runNativeWorkspace(ctx context.Context, cli, workspace, source string, ready func() bool, cleaner runCleaner) nativeExecution {
 	notStarted := nativeExecution{Status: "not_started"}
 	if ctx.Err() != nil || !ready() {
 		return notStarted
@@ -62,7 +63,7 @@ func runNativeWorkspace(ctx context.Context, cli, workspace, source string, read
 		return notStarted
 	}
 	if stageNativeScript(dir, source) != nil || !ready() {
-		_ = os.RemoveAll(dir)
+		cleaner.finish(dir, "not_started")
 		return notStarted
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -86,12 +87,8 @@ func runNativeWorkspace(ctx context.Context, cli, workspace, source string, read
 	if out.Status == "succeeded" || out.Status == "failed" {
 		out.artifacts, out.artifactsIncomplete = snapshotWindowsArtifacts(filepath.Join(dir, "artifacts"))
 	}
-	if out.Status != "not_started" && (ctx.Err() != nil || !ready()) {
-		out.Status = "outcome_unknown"
-	}
-	if out.Status != "outcome_unknown" {
-		_ = os.RemoveAll(dir)
-	}
+	out.Status = settleNativeStatus(out.Status, ctx.Err() != nil || !ready())
+	cleaner.finish(dir, out.Status)
 	return out
 }
 

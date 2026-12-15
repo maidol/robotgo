@@ -47,6 +47,8 @@ func prepareEgoScript(ctx context.Context, cfg config, deps Dependencies, runner
 	ready := func() bool { return check() == nil }
 	tasks, wait, err := ego.OpenWindowsNativeService(ctx, r.CLI, journal, workspace.Name(), cfg.egoScriptResultTTL, ready, check, func(jobID, decision, reason string) {
 		fmt.Fprintf(stderr, "robotgo-mcp: ego_script_startup_recovery job_id=%q decision=%s reason=%s\n", jobID, decision, reason)
+	}, func(dir, reason string) {
+		fmt.Fprintln(stderr, ego.CleanupFailedLine(dir, reason))
 	})
 	if err != nil {
 		journal.Close()
