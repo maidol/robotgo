@@ -845,7 +845,7 @@ TaskSpace rather than the fixed bridge's Dedicated Space, and confirm before
 sending, uploading, or submitting anything.
 
 1. Provision a separate local fixed volume (for example, a fixed-size test VHD
-   formatted NTFS) with capacity between 64 and 512 MiB and at least 8 MiB free.
+   formatted NTFS) with capacity between 64 MiB and 10 GiB and at least 8 MiB free.
    Set `ROBOTGO_EGO_SCRIPT_WORKSPACE` to a new subdirectory path on it, such as
    `V:\robotgo-native`. The service creates the directory with a private ACL;
    an existing directory must already have the expected ACL. The bounded volume

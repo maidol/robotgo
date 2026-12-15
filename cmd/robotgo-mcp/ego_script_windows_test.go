@@ -52,6 +52,35 @@ func TestEgoScriptWorkspaceStartupDiagnostics(t *testing.T) {
 	}
 }
 
+func TestEgoScriptWorkspaceCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size uint64
+		want string
+	}{
+		{"below_min", 63 << 20, "robotgo-mcp: ROBOTGO_EGO_SCRIPT_WORKSPACE volume capacity must be 64 MiB–10 GiB; measured 63.00 MiB"},
+		{"just_below_min", egoScriptWorkspaceMinBytes - 1, "robotgo-mcp: ROBOTGO_EGO_SCRIPT_WORKSPACE volume capacity must be 64 MiB–10 GiB; measured 64.00 MiB"},
+		{"exact_min", egoScriptWorkspaceMinBytes, ""},
+		{"one_gib_vhd", 1006 << 20, ""},
+		{"exact_max", egoScriptWorkspaceMaxBytes, ""},
+		{"just_above_max", egoScriptWorkspaceMaxBytes + 1, "robotgo-mcp: ROBOTGO_EGO_SCRIPT_WORKSPACE volume capacity must be 64 MiB–10 GiB; measured 10240.00 MiB"},
+		{"above_max", 11 << 30, "robotgo-mcp: ROBOTGO_EGO_SCRIPT_WORKSPACE volume capacity must be 64 MiB–10 GiB; measured 11264.00 MiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateEgoScriptWorkspaceCapacity(tc.size)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("size=%d: unexpected error %v", tc.size, err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("size=%d: got %v, want %q", tc.size, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestEgoScriptJournalExplicitInitNeverOverwrites(t *testing.T) {
 	directory, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

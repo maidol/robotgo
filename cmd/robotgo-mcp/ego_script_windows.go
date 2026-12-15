@@ -86,14 +86,27 @@ func openEgoScriptWorkspace(path, state string) (*os.File, error) {
 	if err != nil {
 		return nil, errors.New(setting + ": cannot read the workspace volume capacity")
 	}
-	if size < 64<<20 || size > 512<<20 {
-		return nil, fmt.Errorf("%s volume capacity must be 64–512 MiB; measured %.2f MiB", setting, float64(size)/(1<<20))
+	if err := validateEgoScriptWorkspaceCapacity(size); err != nil {
+		return nil, err
 	}
 	workspace, err := openEgoState(path)
 	if err != nil {
 		return nil, errors.New(setting + ": cannot open or create a private workspace directory; check the parent directory, ACL, and reparse points")
 	}
 	return workspace, nil
+}
+
+const (
+	egoScriptWorkspaceMinBytes uint64 = 64 << 20
+	egoScriptWorkspaceMaxBytes uint64 = 10 << 30
+)
+
+func validateEgoScriptWorkspaceCapacity(size uint64) error {
+	const setting = "robotgo-mcp: ROBOTGO_EGO_SCRIPT_WORKSPACE"
+	if size < egoScriptWorkspaceMinBytes || size > egoScriptWorkspaceMaxBytes {
+		return fmt.Errorf("%s volume capacity must be 64 MiB–10 GiB; measured %.2f MiB", setting, float64(size)/(1<<20))
+	}
+	return nil
 }
 
 func scriptVolumeID(path string) (string, error) {
