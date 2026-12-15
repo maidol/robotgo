@@ -229,6 +229,33 @@ func TestEgoRunStartRefusedHints(t *testing.T) {
 	}
 }
 
+// A named refusal means no task was recorded: the hint must not say "read this task".
+func TestEgoRunRefusalHints(t *testing.T) {
+	const head = "robotgo-mcp ego-run: request_id=k5\nrobotgo-mcp ego-run: start: "
+	const nothingRan = "robotgo-mcp ego-run: nothing ran; fix the cause above, then rerun with --request-id k5\n"
+	for _, tc := range []struct{ name, text, want string }{
+		{"low space", "native script refused: workspace free space too low (free 3.0 MiB, required 8 MiB)",
+			head + "native script refused: workspace free space too low (free 3.0 MiB, required 8 MiB)\n" + nothingRan},
+		{"space unreadable", "native script refused: cannot read workspace free space",
+			head + "native script refused: cannot read workspace free space\n" + nothingRan},
+		{"stop file", "native script refused: stop file present",
+			head + "native script refused: stop file present\n" + nothingRan},
+		{"stop unreadable", "native script refused: stop file state unreadable",
+			head + "native script refused: stop file state unreadable\n" + nothingRan},
+		{"job log full", "native script refused: job log full (256 entries); stop the service, then run: robotgo-mcp.exe ego-script-journal rotate",
+			head + "native script refused: job log full (256 entries); stop the service, then run: robotgo-mcp.exe ego-script-journal rotate\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &egoRunFake{states: []string{"succeeded"}, startErr: errors.New(tc.text)}
+			url := egoRunServer(t, f)
+			r := egoRunExec(t, t.Context(), url, map[string]string{"s.mjs": "export {};\n"}, egoRunSentinel, nil, "--request-id", "k5", "s.mjs")
+			if r.code != egoRunUnknown || r.stdout != "" || r.stderr != tc.want {
+				t.Fatalf("code=%d stdout=%q stderr=%q, want code 3 and stderr %q", r.code, r.stdout, r.stderr, tc.want)
+			}
+		})
+	}
+}
+
 func TestEgoRunRejectsOversize(t *testing.T) {
 	f := &egoRunFake{states: []string{"succeeded"}}
 	url := egoRunServer(t, f)

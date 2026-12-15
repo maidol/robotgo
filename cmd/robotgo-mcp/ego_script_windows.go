@@ -40,12 +40,12 @@ func prepareEgoScript(ctx context.Context, cfg config, deps Dependencies, runner
 		return nil, nil, err
 	}
 	stop := egoActionGuard{stopPath: cfg.stopFile}
-	ready := func() bool {
-		stopped, err := stop.Stopped()
-		free, _, spaceErr := workspaceSpace(raw)
-		return err == nil && !stopped && spaceErr == nil && free >= 8<<20
-	}
-	tasks, wait, err := ego.OpenWindowsNativeService(ctx, r.CLI, journal, workspace.Name(), cfg.egoScriptResultTTL, ready, func(jobID, decision, reason string) {
+	check := ego.NewWorkspaceCheck(stop.Stopped, func() (uint64, error) {
+		free, _, err := workspaceSpace(raw)
+		return free, err
+	})
+	ready := func() bool { return check() == nil }
+	tasks, wait, err := ego.OpenWindowsNativeService(ctx, r.CLI, journal, workspace.Name(), cfg.egoScriptResultTTL, ready, check, func(jobID, decision, reason string) {
 		fmt.Fprintf(stderr, "robotgo-mcp: ego_script_startup_recovery job_id=%q decision=%s reason=%s\n", jobID, decision, reason)
 	})
 	if err != nil {

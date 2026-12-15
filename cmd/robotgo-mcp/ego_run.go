@@ -221,8 +221,15 @@ func egoRunSubmit(ctx context.Context, session *mcp.ClientSession, env egoRunEnv
 	body, err := egoRunCall(ctx, session, "ego_script_start", startArgs)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: start: %s\n", who, egoRunScrub(err, token))
-		// A retired key will never be readable again; rerunning it cannot help.
-		if !strings.Contains(err.Error(), ego.ErrNativeRetired.Error()) {
+		switch msg := err.Error(); {
+		case strings.Contains(msg, ego.ErrNativeRetired.Error()):
+			// A retired key will never be readable again; rerunning it cannot help.
+		case strings.Contains(msg, ego.RefusalPrefix+"job log full"):
+			// The text says what to do; the key was never recorded, so it stays usable.
+		case strings.Contains(msg, ego.RefusalPrefix):
+			// Refused before any task was recorded: there is nothing to read.
+			fmt.Fprintf(stderr, "%s: nothing ran; fix the cause above, then rerun with --request-id %s\n", who, rerun)
+		default:
 			fmt.Fprintf(stderr, "%s: to read this task, rerun with --request-id %s; do not use a new id\n", who, rerun)
 		}
 		return nil, egoRunUnknown

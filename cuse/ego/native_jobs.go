@@ -80,6 +80,7 @@ type nativeJobs struct {
 	busy    bool
 	broken  bool
 	ready   func() bool
+	check   func() error // why a start is refused; nil admits. Same verdict as ready
 	retired map[nativeKey]struct{}
 
 	resultTTL time.Duration
@@ -281,10 +282,17 @@ func (m *nativeJobs) start(owner, requestID, source string, seconds int) (native
 	if m.broken {
 		return nativeJob{}, errNativeJournal
 	}
-	if m.busy || len(m.jobs) >= nativeJobLimit || m.ctx.Err() != nil {
+	if m.busy || m.ctx.Err() != nil {
 		return nativeJob{}, errNativeBusy
 	}
-	if m.ready != nil && !m.ready() {
+	if len(m.jobs) >= nativeJobLimit {
+		return nativeJob{}, errRefuseJobLogFull
+	}
+	if m.check != nil {
+		if err := m.check(); err != nil {
+			return nativeJob{}, err
+		}
+	} else if m.ready != nil && !m.ready() {
 		return nativeJob{}, errNativeBusy
 	}
 	retained, evictable := 0, 0
