@@ -25,13 +25,20 @@ import (
 // the exclusive journal lock and supply an account-private bounded workspace.
 // Close cancels the waiter and waits before the caller releases those handles.
 // Results stay readable in memory for resultTTL after a task finishes.
-func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File, workspace string, resultTTL time.Duration, ready func() bool, check func() error, logRecovery func(jobID, decision, reason string), logCleanup func(dir, reason string)) (*NativeService, func(), error) {
+func OpenWindowsNativeService(ctx context.Context, cli string, journal *os.File, workspace string, resultTTL time.Duration, ready func() bool, check func() error, logRecovery func(jobID, decision, reason string), logCleanup func(dir, reason string), logLine func(line string)) (*NativeService, func(), error) {
 	records, retired, err := restoreNativeJournalState(journal, logRecovery)
 	if err != nil {
 		return nil, nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	cleaner := newRunCleaner(logCleanup)
+	// No script runs yet and the journal lock is held, so nothing in the
+	// workspace is in use by this service.
+	if logLine != nil {
+		logLine(scanWorkspace(workspace, cleaner).Line())
+	} else {
+		scanWorkspace(workspace, cleaner)
+	}
 	m := restoreNativeJobs(ctx, records, func(ctx context.Context, _, source string) nativeExecution {
 		return runNativeWorkspace(ctx, cli, workspace, source, ready, cleaner)
 	})

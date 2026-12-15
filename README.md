@@ -995,9 +995,17 @@ same operation, or delete the journal to clear the fence. There is no online
 reset; omit `--ego-script` if the script service cannot safely admit more
 tasks.
 
-When the journal is full, every new key gets `native script slot unavailable`
-even though no task holds the slot. Rotate it offline: stop RobotGo, then run
-under the same Windows account (administrator rights are not needed):
+When the journal is full, every new key is refused with `native script refused:
+job log full (256 entries); stop the service, then run: robotgo-mcp.exe
+ego-script-journal rotate`, even though no task holds the slot. A task that
+really holds the slot still gets `native script slot unavailable`. Other
+refusals name their cause and mean nothing ran and no job was recorded:
+`native script refused: workspace free space too low (free <n> MiB, required 8
+MiB)`, `native script refused: cannot read workspace free space`, `native script
+refused: stop file present` and `native script refused: stop file state
+unreadable`. Fix the cause and send the same request again. Rotate the journal
+offline: stop RobotGo, then run under the same Windows account (administrator
+rights are not needed):
 
 ```powershell
 .\robotgo-mcp.exe ego-script-journal rotate
@@ -1019,6 +1027,47 @@ under a new key. If a rotation is interrupted, RobotGo refuses to start, and
 again; it finishes the rotation without losing a key. Older binaries refuse to
 start on a rotated journal. Keys from a journal that was replaced by hand are
 not protected.
+
+Leftover run directories. Each native script runs in its own directory
+`ego-<32 hex digits>` under `ROBOTGO_EGO_SCRIPT_WORKSPACE`, holding `user.mjs`,
+`run.mjs`, `artifacts\` and, once the run ended normally, `result`. RobotGo
+deletes the directory when the run ends, except after `outcome_unknown`. When a
+delete fails, stderr gets one line, for example `robotgo-mcp:
+ego_script_cleanup_failed dir="ego-..." reason=...` (directory name and cause,
+no path). Before that delete RobotGo writes an empty file `cleanup-ok` into the
+directory; it marks a run that ended with a known result. The marker is a
+bookkeeping flag, not a security boundary.
+
+On startup RobotGo removes the directories that carry `cleanup-ok` and prints
+one line: `robotgo-mcp: ego_script_workspace_scan removed=<n>
+kept_unfinished=<n> kept_unfinished_bytes=<n> failed=<n>`. It never touches a
+directory without the marker (an `outcome_unknown` run, an interrupted run, or
+one left by an older version), anything whose name is not `ego-` plus 32
+lowercase hex digits, or `native-jobs.jsonl` (that file lives in
+`%APPDATA%\robotgo-mcp-ego-space`, not in the workspace). If RobotGo could not
+write the marker (the volume was full), a finished directory is kept and
+counted as unfinished.
+
+To list the directories RobotGo kept (replace `V:\robotgo-native` with your
+workspace; no output means none):
+
+```powershell
+Get-ChildItem 'V:\robotgo-native' -Directory | Where-Object { $_.Name -match '^ego-[0-9a-f]{32}$' -and -not (Test-Path -LiteralPath (Join-Path $_.FullName 'cleanup-ok')) } | Select-Object Name, CreationTime
+```
+
+An `outcome_unknown` directory is evidence for that job: do not delete it until
+you have recovered the job (see below). Directories whose job is long recovered,
+or that predate the current version, can be removed with
+`Remove-Item -LiteralPath 'V:\robotgo-native\<name from the list>' -Recurse -Force`.
+With RobotGo stopped, this removes every finished directory that still carries
+the marker:
+
+```powershell
+Get-ChildItem 'V:\robotgo-native' -Directory | Where-Object { $_.Name -match '^ego-[0-9a-f]{32}$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'cleanup-ok')) } | Remove-Item -Recurse -Force
+```
+
+Never delete `native-jobs.jsonl` or any archived `native-jobs.<time>.jsonl`, and
+never delete anything outside the workspace to free space.
 
 On startup, Windows RobotGo checks the journal before accepting native scripts.
 For new-format jobs, RobotGo records and flushes a launch-intent marker before

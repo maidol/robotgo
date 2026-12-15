@@ -49,6 +49,8 @@ func prepareEgoScript(ctx context.Context, cfg config, deps Dependencies, runner
 		fmt.Fprintf(stderr, "robotgo-mcp: ego_script_startup_recovery job_id=%q decision=%s reason=%s\n", jobID, decision, reason)
 	}, func(dir, reason string) {
 		fmt.Fprintln(stderr, ego.CleanupFailedLine(dir, reason))
+	}, func(line string) {
+		fmt.Fprintln(stderr, line)
 	})
 	if err != nil {
 		journal.Close()
