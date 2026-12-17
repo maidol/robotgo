@@ -668,6 +668,28 @@ touch "$stop_file"  # 紧急停止；删除该文件即可恢复
 
 可用 `--stop-file PATH`、`--audit-log PATH` 覆盖路径，或设置 `ROBOTGO_MCP_STOP`、`ROBOTGO_MCP_AUDIT` 环境变量；命令行参数优先于环境变量。审计记录以追加方式写入；`type` 工具的文本内容不会写入审计日志。支持 Unix 权限的系统上，审计目录权限为 `0700`，日志文件权限为 `0600`。
 
+### 批量动作
+
+`robotgo-mcp` 的 `batch` 工具可以在一个回合内按顺序执行已知的一串动作。限制与英文版相同：最多 20 个动作，`wait` 合计最多 30 秒，`screenshot` 和 `zoom` 只能放在最后。
+
+填表分两批：第一批填完全部字段，并以截图核对收尾；第二批提交，并以截图收尾。不要把填写和提交放在同一批里，因为提交前的核对不能省。确认框只有在本任务里已经见过之后，才能和提交放在同一批里点击。
+
+第一批，填写并核对：
+
+```json
+{
+  "actions_json": "[{\"action\":\"left_click\",\"coordinate\":[500,180]},{\"action\":\"type\",\"text\":\"Desk\"},{\"action\":\"left_click\",\"coordinate\":[500,260]},{\"action\":\"type\",\"text\":\"12\"},{\"action\":\"screenshot\"}]"
+}
+```
+
+第二批，核对截图后提交：
+
+```json
+{
+  "actions_json": "[{\"action\":\"left_click\",\"coordinate\":[640,420]},{\"action\":\"wait\",\"duration\":2},{\"action\":\"screenshot\"}]"
+}
+```
+
 ### 长文本粘贴输入
 
 - **阈值（`--paste-threshold`）**：当 `type` 文本长度超过 `--paste-threshold` 个字符（按 Unicode rune 计数，默认 `20`）时，自动写入系统剪贴板并通过 `Ctrl+V`（macOS 为 `Cmd+V`）粘贴，约 150ms 后尝试恢复原纯文本剪贴板内容；设为 `0` 禁用粘贴、一律逐字输入。进入写剪贴板或粘贴后若失败则直接报错，不回退逐字输入以防重复。

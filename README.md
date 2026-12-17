@@ -696,6 +696,24 @@ New clients should use `actions_json`, a JSON-encoded array. The server still ac
 - **Strict Pre-validation**: The entire batch is validated before any action executes. If any action name is unknown or arguments are invalid, the entire batch is rejected with zero driver invocations.
 - **Sequential Evaluation**: Actions execute sequentially. If an action fails (e.g., blocked by the protected window guard), subsequent actions are skipped with `Not executed: an earlier computer action in this turn failed.`, and the overall response is marked as `isError: true` with all item outcomes reported.
 
+Filling a form takes two batches. The first batch fills every field and ends with a screenshot to check them; the second batch submits and ends with a screenshot. Do not put filling and submitting in one batch, because the check before submitting cannot be skipped. Click a confirmation dialog in the same batch as submit only after you have already seen that dialog in this task.
+
+First batch, fill the fields and check them:
+
+```json
+{
+  "actions_json": "[{\"action\":\"left_click\",\"coordinate\":[500,180]},{\"action\":\"type\",\"text\":\"Desk\"},{\"action\":\"left_click\",\"coordinate\":[500,260]},{\"action\":\"type\",\"text\":\"12\"},{\"action\":\"screenshot\"}]"
+}
+```
+
+Second batch, submit after checking the screenshot:
+
+```json
+{
+  "actions_json": "[{\"action\":\"left_click\",\"coordinate\":[640,420]},{\"action\":\"wait\",\"duration\":2},{\"action\":\"screenshot\"}]"
+}
+```
+
 ### Long-Text Paste Input
 
 When typing long strings, typing key by key can be slow and subject to IME, auto-numbering, or spell-checking interference in applications like Word/WPS.
