@@ -78,7 +78,7 @@ var toolSpecs = []toolSpec{
 	{name: "type", description: "Type literal text.", action: "type", schema: objectSchema(map[string]any{"text": stringSchema()}, "text")},
 	{name: "key", description: "Press a key or key combination.", action: "key", schema: objectSchema(map[string]any{"text": stringSchema(), "repeat": integerSchema()}, "text")},
 	{name: "hold_key", description: "Hold a key for a duration in seconds.", action: "hold_key", schema: objectSchema(map[string]any{"text": stringSchema(), "duration": map[string]any{"type": "number"}}, "text", "duration")},
-	{name: "wait", description: "Wait for a duration in seconds.", action: "wait", schema: objectSchema(map[string]any{"duration": map[string]any{"type": "number"}}, "duration")},
+	{name: "wait", description: "Wait for a duration in seconds. Do not call it alone: put it in a batch after the action it waits for, and end that batch with screenshot.", action: "wait", schema: objectSchema(map[string]any{"duration": map[string]any{"type": "number"}}, "duration")},
 }
 
 func clickSchema() map[string]any {

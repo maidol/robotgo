@@ -28,8 +28,10 @@ type Executor interface {
 // deferred, so they carry the advice that saves whole model turns.
 const serverInstructions = `Each tool call costs a full model turn. To save turns:
 - left_click, right_click, middle_click, double_click, triple_click and scroll take a coordinate and move the cursor there first. Do not call mouse_move before them.
-- When the next actions are known and only the end result needs checking, call batch with screenshot as the last action, for example a click then a screenshot, a scroll then a screenshot, or a wait then a screenshot.
-- Call screenshot on its own only when the next action depends on what the screen shows now.`
+- When a sequence of actions is known and only the result needs checking, call batch with screenshot as the last action, for example a click then a screenshot, a scroll then a screenshot, or a wait then a screenshot.
+- Do not call wait on its own. Put it in a batch after the action it waits for, and end that batch with screenshot.
+- Filling a form and submitting it take two batches: first fill every field and take a screenshot to check, then submit and take a screenshot. Click a confirmation dialog in the same batch as submit only after you have already seen that dialog in this task. Do not put filling and submitting in one batch, because the check before submitting cannot be skipped.
+- Call screenshot on its own only when the next action depends on what the screen shows now and nothing before it can be batched. If a control's position is unknown, for example a dropdown whose options appear after it opens, take one screenshot to find it, then batch.`
 
 // NewServer creates an MCP server backed by an executor.
 func NewServer(ctx context.Context, executor Executor) *mcp.Server {
@@ -42,7 +44,7 @@ func NewServer(ctx context.Context, executor Executor) *mcp.Server {
 	}
 	server.AddTool(&mcp.Tool{
 		Name:        "batch",
-		Description: "Execute a sequence of computer-use actions in order. Use when a sequence is determined and intermediate screenshots are not required.",
+		Description: "Execute a known sequence of computer-use actions in order: at most 20 actions and at most 30 seconds of wait in total. Put wait inside the batch instead of calling it alone. End with screenshot or zoom when the result must be seen. A batch stops at its first failed action, so read its result before the next batch. Do not put a submit or send action in the same batch as the fields it depends on.",
 		InputSchema: batchSchema(),
 	}, func(callCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return handleBatch(callCtx, ctx, executor, request.Params.Arguments)
