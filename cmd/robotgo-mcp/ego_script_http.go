@@ -42,7 +42,7 @@ func newEgoScriptHandler(tasks egoScriptTasks) http.Handler {
 		Offset   int    `json:"offset"`
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "robotgo-ego-script", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "ego_script_start", Description: "Start one trusted native Ego ESM task, or recover it by request_id. Obtain confirmation before sending or submitting data. Signal failure with throw. process.exit before the script has finished loading records failed; after it has returned, a non-zero exit records outcome_unknown and holds the slot until offline recovery, and a zero exit records succeeded."},
+	mcp.AddTool(server, &mcp.Tool{Name: "ego_script_start", Description: "Start one trusted native Ego ESM task, or recover it by request_id. Use one task for a known multi-step sequence that finishes quickly, such as filling several fields and then checking them, instead of many separate ego_* calls. If the next steps depend on what the page shows, run a probe task first. When checking the state of a signed-in page, print only booleans, counts, lengths or element ids, never page text or addresses. Obtain confirmation before sending or submitting data. Do not put a send or submit step in the same task as the steps that fill its fields; start it as its own task after confirmation. Signal failure with throw. process.exit before the script has finished loading records failed; after it has returned, a non-zero exit records outcome_unknown and holds the slot until offline recovery, and a zero exit records succeeded."},
 		func(_ context.Context, _ *mcp.CallToolRequest, a startArgs) (*mcp.CallToolResult, any, error) {
 			return scriptToolResult(tasks.Start(owner, a.RequestID, a.Source, a.Timeout))
 		})

@@ -189,3 +189,28 @@ func TestEgoScriptHTTPSeparatesCredentialsAndSessions(t *testing.T) {
 	check(desktop, 503, "Service Unavailable\n")
 	check(script, 503, "Service Unavailable\n")
 }
+
+func TestEgoScriptStartDescriptionSteersToOneTask(t *testing.T) {
+	srv := httptest.NewServer(newEgoScriptHandler(scriptHTTPFixture{}))
+	defer srv.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	s, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: srv.URL, HTTPClient: &http.Client{}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tools, err := s.ListTools(t.Context(), new(mcp.ListToolsParams))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "Start one trusted native Ego ESM task, or recover it by request_id. Use one task for a known multi-step sequence that finishes quickly, such as filling several fields and then checking them, instead of many separate ego_* calls. If the next steps depend on what the page shows, run a probe task first. When checking the state of a signed-in page, print only booleans, counts, lengths or element ids, never page text or addresses. Obtain confirmation before sending or submitting data. Do not put a send or submit step in the same task as the steps that fill its fields; start it as its own task after confirmation. Signal failure with throw. process.exit before the script has finished loading records failed; after it has returned, a non-zero exit records outcome_unknown and holds the slot until offline recovery, and a zero exit records succeeded."
+	for _, tool := range tools.Tools {
+		if tool.Name == "ego_script_start" {
+			if tool.Description != want {
+				t.Fatalf("description = %q", tool.Description)
+			}
+			return
+		}
+	}
+	t.Fatal("ego_script_start not listed")
+}
