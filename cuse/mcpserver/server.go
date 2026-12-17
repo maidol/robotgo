@@ -44,7 +44,7 @@ func NewServer(ctx context.Context, executor Executor) *mcp.Server {
 	}
 	server.AddTool(&mcp.Tool{
 		Name:        "batch",
-		Description: "Execute a known sequence of computer-use actions in order: at most 20 actions and at most 30 seconds of wait in total. Put wait inside the batch instead of calling it alone. End with screenshot or zoom when the result must be seen. A batch stops at its first failed action, so read its result before the next batch. Do not put a submit or send action in the same batch as the fields it depends on.",
+		Description: "Execute a known sequence of computer-use actions in order: at most 20 actions and at most 30 seconds of wait in total. Put wait inside the batch instead of calling it alone. End with screenshot or zoom when the result must be seen. A batch stops at its first failed action, so read its result before the next batch. Do not put a submit or send action in the same batch as the fields it depends on." + " For key actions, join chords " + keyChordRule + " " + keyNamesRule,
 		InputSchema: batchSchema(),
 	}, func(callCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return handleBatch(callCtx, ctx, executor, request.Params.Arguments)

@@ -58,6 +58,11 @@ func regionSchema() map[string]any {
 	return map[string]any{"type": "array", "items": integerSchema(), "minItems": 4, "maxItems": 4}
 }
 
+const (
+	keyChordRule = "with + (e.g. ctrl+s); modifiers are ctrl, shift, alt, win."
+	keyNamesRule = "Key names are case-insensitive: a-z, 0-9, f1-f24, enter, tab, esc, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown."
+)
+
 var toolSpecs = []toolSpec{
 	{name: "screenshot", description: "Capture the full display and return it as an image.", action: "screenshot", schema: objectSchema(nil)},
 	{name: "zoom", description: "Capture a region at full resolution.", action: "zoom", schema: objectSchema(map[string]any{"region": regionSchema()}, "region")},
@@ -76,7 +81,7 @@ var toolSpecs = []toolSpec{
 		"scroll_amount":    integerSchema(), "coordinate": pointSchema(), "text": stringSchema(),
 	}, "scroll_direction", "scroll_amount")},
 	{name: "type", description: "Type literal text.", action: "type", schema: objectSchema(map[string]any{"text": stringSchema()}, "text")},
-	{name: "key", description: "Press a key or key combination.", action: "key", schema: objectSchema(map[string]any{"text": stringSchema(), "repeat": integerSchema()}, "text")},
+	{name: "key", description: "Press a key or key combination. Join chords " + keyChordRule + " " + keyNamesRule, action: "key", schema: objectSchema(map[string]any{"text": stringSchema(), "repeat": integerSchema()}, "text")},
 	{name: "hold_key", description: "Hold a key for a duration in seconds.", action: "hold_key", schema: objectSchema(map[string]any{"text": stringSchema(), "duration": map[string]any{"type": "number"}}, "text", "duration")},
 	{name: "wait", description: "Wait for a duration in seconds. Do not call it alone: put it in a batch after the action it waits for, and end that batch with screenshot.", action: "wait", schema: objectSchema(map[string]any{"duration": map[string]any{"type": "number"}}, "duration")},
 }

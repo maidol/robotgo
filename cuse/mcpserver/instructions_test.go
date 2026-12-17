@@ -12,9 +12,11 @@
 package mcpserver
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/go-vgo/robotgo/cuse"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -71,7 +73,7 @@ func TestBatchDescriptionSteersToOneBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools failed: %v", err)
 	}
-	const want = "Execute a known sequence of computer-use actions in order: at most 20 actions and at most 30 seconds of wait in total. Put wait inside the batch instead of calling it alone. End with screenshot or zoom when the result must be seen. A batch stops at its first failed action, so read its result before the next batch. Do not put a submit or send action in the same batch as the fields it depends on."
+	const want = "Execute a known sequence of computer-use actions in order: at most 20 actions and at most 30 seconds of wait in total. Put wait inside the batch instead of calling it alone. End with screenshot or zoom when the result must be seen. A batch stops at its first failed action, so read its result before the next batch. Do not put a submit or send action in the same batch as the fields it depends on. For key actions, join chords with + (e.g. ctrl+s); modifiers are ctrl, shift, alt, win. Key names are case-insensitive: a-z, 0-9, f1-f24, enter, tab, esc, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown."
 	for _, tool := range listed.Tools {
 		if tool.Name == "batch" {
 			if tool.Description != want {
@@ -101,4 +103,169 @@ func TestWaitDescriptionSteersIntoBatch(t *testing.T) {
 		}
 	}
 	t.Fatal("wait tool not listed")
+}
+
+func TestKeyDescriptionListsKeyNames(t *testing.T) {
+	mcpServer := newTestMCP(t, newTestExecutor(t, &testDriver{}, &testGate{}))
+	defer mcpServer.cleanup()
+
+	listed, err := mcpServer.client.ListTools(t.Context(), &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	const want = "Press a key or key combination. Join chords with + (e.g. ctrl+s); modifiers are ctrl, shift, alt, win. Key names are case-insensitive: a-z, 0-9, f1-f24, enter, tab, esc, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown."
+	for _, tool := range listed.Tools {
+		if tool.Name == "key" {
+			if tool.Description != want {
+				t.Fatalf("key description:\n got %q\nwant %q", tool.Description, want)
+			}
+			return
+		}
+	}
+	t.Fatal("key tool not listed")
+}
+
+func TestKeyNameDescriptionsMatchParseChord(t *testing.T) {
+	mcpServer := newTestMCP(t, newTestExecutor(t, &testDriver{}, &testGate{}))
+	defer mcpServer.cleanup()
+
+	listed, err := mcpServer.client.ListTools(t.Context(), &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	descriptions := map[string]string{}
+	for _, tool := range listed.Tools {
+		if tool.Name == "batch" || tool.Name == "key" {
+			descriptions[tool.Name] = tool.Description
+		}
+	}
+	for _, name := range []string{"batch", "key"} {
+		desc, ok := descriptions[name]
+		if !ok {
+			t.Fatalf("%s tool not listed", name)
+		}
+		verifyKeyNameDescription(t, name, desc)
+	}
+}
+
+func verifyKeyNameDescription(t *testing.T, toolName, desc string) {
+	t.Helper()
+
+	example, ok := extractBetween(desc, "chords with + (e.g. ", ")")
+	if !ok || example == "" {
+		t.Fatalf("%s description missing example chord: %q", toolName, desc)
+	}
+	if _, mods, err := cuse.ParseChord(example); err != nil || len(mods) == 0 {
+		t.Errorf("%s example chord %q: mods=%v err=%v", toolName, example, mods, err)
+	}
+	if _, _, err := cuse.ParseChord(strings.ToUpper(example)); err != nil {
+		t.Errorf("%s uppercase example chord %q: %v", toolName, strings.ToUpper(example), err)
+	}
+
+	modList, ok := extractBetween(desc, "; modifiers are ", ".")
+	if !ok || modList == "" {
+		t.Fatalf("%s description missing modifiers list: %q", toolName, desc)
+	}
+	rawMods := splitCSV(modList)
+	if len(rawMods) < 4 {
+		t.Fatalf("%s description listed %d modifiers (%v), want at least 4", toolName, len(rawMods), rawMods)
+	}
+	sawWin := false
+	for _, mod := range rawMods {
+		if _, mods, err := cuse.ParseChord(mod + "+a"); err != nil || len(mods) != 1 {
+			t.Errorf("%s modifier %q rejected in chord %q: mods=%v err=%v", toolName, mod, mod+"+a", mods, err)
+		}
+		if _, _, err := cuse.ParseChord(strings.ToUpper(mod) + "+A"); err != nil {
+			t.Errorf("%s uppercase modifier %q rejected: %v", toolName, mod, err)
+		}
+		if _, _, err := cuse.ParseChord(mod); err != nil {
+			t.Errorf("%s modifier %q rejected as standalone key: %v", toolName, mod, err)
+		}
+		if mod == "win" {
+			sawWin = true
+			for _, tc := range []struct {
+				chord   string
+				wantKey string
+			}{
+				{"win+d", "d"},
+				{"win+r", "r"},
+			} {
+				gotKey, gotMods, err := cuse.ParseChord(tc.chord)
+				if err != nil || gotKey != tc.wantKey || len(gotMods) != 1 || gotMods[0] != "cmd" {
+					t.Errorf("%s ParseChord(%q) = (%q, %v, %v), want (%q, [cmd], nil)", toolName, tc.chord, gotKey, gotMods, err, tc.wantKey)
+				}
+			}
+		}
+	}
+	if !sawWin {
+		t.Errorf("%s description did not list win modifier", toolName)
+	}
+
+	keyList, ok := extractBetween(desc, "Key names are case-insensitive: ", ".")
+	if !ok || keyList == "" {
+		t.Fatalf("%s description missing key names list: %q", toolName, desc)
+	}
+	checkedKeys := 0
+	for _, item := range splitCSV(keyList) {
+		for _, keyName := range expandKeyToken(item) {
+			checkedKeys++
+			if _, mods, err := cuse.ParseChord(keyName); err != nil || len(mods) != 0 {
+				t.Errorf("%s key %q rejected by ParseChord: mods=%v err=%v", toolName, keyName, mods, err)
+			}
+			if _, mods, err := cuse.ParseChord(strings.ToUpper(keyName)); err != nil || len(mods) != 0 {
+				t.Errorf("%s uppercase key %q rejected by ParseChord: mods=%v err=%v", toolName, strings.ToUpper(keyName), mods, err)
+			}
+		}
+	}
+	if checkedKeys <= 60 {
+		t.Fatalf("%s description expanded to only %d keys, want > 60", toolName, checkedKeys)
+	}
+}
+
+func extractBetween(text, start, end string) (string, bool) {
+	_, rest, ok := strings.Cut(text, start)
+	if !ok {
+		return "", false
+	}
+	val, _, ok := strings.Cut(rest, end)
+	if !ok {
+		return "", false
+	}
+	return val, true
+}
+
+func splitCSV(list string) []string {
+	parts := strings.Split(list, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func expandKeyToken(token string) []string {
+	switch token {
+	case "a-z":
+		keys := make([]string, 0, 26)
+		for ch := 'a'; ch <= 'z'; ch++ {
+			keys = append(keys, string(ch))
+		}
+		return keys
+	case "0-9":
+		keys := make([]string, 0, 10)
+		for ch := '0'; ch <= '9'; ch++ {
+			keys = append(keys, string(ch))
+		}
+		return keys
+	case "f1-f24":
+		keys := make([]string, 0, 24)
+		for n := 1; n <= 24; n++ {
+			keys = append(keys, "f"+strconv.Itoa(n))
+		}
+		return keys
+	default:
+		return []string{token}
+	}
 }
