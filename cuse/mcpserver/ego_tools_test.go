@@ -45,6 +45,39 @@ func TestEgoToolsDisabledKeepsDesktopContract(t *testing.T) {
 	}
 }
 
+func TestEgoBatchFamilyDescriptionsSteerToBatch(t *testing.T) {
+	server := NewServer(t.Context(), newTestExecutor(t, &testDriver{}, &testGate{}))
+	RegisterEgoSpace(t.Context(), server, &ego.DedicatedSpace{})
+	client := connectEgoServer(t, server)
+	listed, err := client.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const single = " To run several fill, click or read actions in one call, use ego_batch."
+	want := map[string]string{
+		"ego_batch": "Run 1–12 fill, click or read actions in order on one document in the specified managed tab. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data. Use one batch for a known sequence of fill, click and read actions instead of calling ego_fill, ego_click and ego_read one by one. Element ids must be current; if the page may have changed since you got them, get them again first. End with read to check the results, except on a signed-in page, where read must not be used. Put a click that navigates to another page last, because a route change ends the batch. Do not put a click that sends or submits data in the same batch as the fills it depends on; confirm, then send it in its own batch. Use ego_navigate, not a batch, to change pages.",
+		"ego_read":  "Read bounded visible text and discover controls in one Ego tab. Each control is [id, tag, label, type]; type is set for inputs and buttons." + single,
+		"ego_click": "Click a visible button of type=button by its live DOM ID. Obtain confirmation before any action that sends or submits data." + single,
+		"ego_fill":  "Fill a visible textarea or text/search input by its live DOM ID without submitting it. Other input types, such as email, are refused. Text with line breaks needs a textarea." + single,
+	}
+	seen := map[string]bool{}
+	for _, tool := range listed.Tools {
+		w, ok := want[tool.Name]
+		if !ok {
+			continue
+		}
+		seen[tool.Name] = true
+		if tool.Description != w {
+			t.Errorf("%s description = %q, want %q", tool.Name, tool.Description, w)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("%s not listed", name)
+		}
+	}
+}
+
 func TestDedicatedNewTabTool(t *testing.T) {
 	server := NewServer(t.Context(), newTestExecutor(t, &testDriver{}, &testGate{}))
 	RegisterEgoSpace(t.Context(), server, &ego.DedicatedSpace{})
