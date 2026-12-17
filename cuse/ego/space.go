@@ -135,11 +135,11 @@ func Hint(status, reason string) string {
 	case "tab_not_web":
 		return "The tab has no web page; use ego_open or ego_navigate first."
 	case "page_changed":
-		return "The page changed during the call; call ego_read again."
+		return "The page changed during the call; call ego_read again, except on a signed-in page, where read must not be used."
 	case "page_busy":
 		return "The page is running a script and is not responding. Nothing was sent. Wait a few seconds and call again; ego_tabs still works."
 	case "element_unavailable":
-		return "Call ego_read for current control IDs; only visible, enabled controls work: fill needs a textarea or a text/search input (no line breaks in an input), click needs a button of type button."
+		return "Call ego_read for current control IDs, except on a signed-in page, where read must not be used; only visible, enabled controls work: fill needs a textarea or a text/search input (no line breaks in an input), click needs a button of type button."
 	case "browser_or_guard":
 		return "Unclassified browser failure; this does not by itself mean a guard blocked the call."
 	case "timeout":
