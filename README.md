@@ -714,6 +714,21 @@ Second batch, submit after checking the screenshot:
 }
 ```
 
+#### Spreadsheet cells
+
+Two batch-only actions enter a spreadsheet without relying on where the cursor was left:
+
+- `goto_cell` takes a `cell` address in A1 form (for example `H2` or `AZ200`; lowercase and `$H$2` are accepted and normalized; columns A-AZ, rows 1-200). It selects the cell using the keyboard only: `Esc`, `Ctrl+Home`, then the Right arrow for each column before the target and the Down arrow for each row before it. It sends keys to the foreground window, so make sure the spreadsheet is in front first. It is not guaranteed correct when the sheet has frozen panes (Ctrl+Home stops at the first cell below and right of the frozen area) or hidden rows/columns (arrow keys skip hidden cells); with Scroll Lock on, arrow keys scroll the sheet instead of moving the selection.
+- `paste_block` takes `text` (up to 65536 bytes) and always pastes it through the clipboard, regardless of length, then restores the previous clipboard text. Tabs split columns and newlines split rows. If the clipboard holds non-text data (such as an image), it fails without typing and without changing the clipboard.
+
+To enter a table, select the top-left cell, then paste all rows as one block. To fix one cell, select it, then paste the value or formula. Do not rely on where the cursor was left by an earlier batch.
+
+```json
+{
+  "actions_json": "[{\"action\":\"goto_cell\",\"cell\":\"A1\"},{\"action\":\"paste_block\",\"text\":\"a\\tb\\n1\\t2\"},{\"action\":\"screenshot\"}]"
+}
+```
+
 ### Long-Text Paste Input
 
 When typing long strings, typing key by key can be slow and subject to IME, auto-numbering, or spell-checking interference in applications like Word/WPS.
