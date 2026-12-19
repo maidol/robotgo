@@ -57,6 +57,11 @@ const DefaultTypeSettle = 80 * time.Millisecond
 // pasteSettle is how long the pasted text stays on the clipboard before it is restored.
 const pasteSettle = 150 * time.Millisecond
 
+// pasteBlockSettle is how long paste_block keeps its text on the clipboard before
+// restoring the previous text. It is separate from pasteSettle so the block paste
+// wait can be tuned on its own.
+const pasteBlockSettle = pasteSettle
+
 // Option configures optional Executor behavior.
 type Option func(*Executor)
 
@@ -144,6 +149,11 @@ func (e *Executor) Execute(ctx context.Context, actions []Action) []Result {
 }
 
 func (e *Executor) executeOne(ctx context.Context, action Action) Result {
+	if action.Name == "goto_cell" {
+		if parsed, err := ParseCell(action.Cell); err == nil {
+			action.Cell = parsed.Name
+		}
+	}
 	fields := auditFields(action)
 	if action.Name == "type" {
 		fields["mode"] = "type"
@@ -151,10 +161,13 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 			fields["mode"] = "paste"
 		}
 	}
+	if action.Name == "paste_block" {
+		fields["mode"] = "paste"
+	}
 	if e.gate.Stopped() {
 		return failure(errors.New("cuse: execution stopped by gate"))
 	}
-	if action.Name == "type" && e.typeSettle > 0 && !e.lastFocusActionAt.IsZero() {
+	if (action.Name == "type" || action.Name == "paste_block") && e.typeSettle > 0 && !e.lastFocusActionAt.IsZero() {
 		if remain := e.typeSettle - e.now().Sub(e.lastFocusActionAt); remain > 0 {
 			if err := e.wait(ctx, remain); err != nil {
 				return failure(err)
@@ -210,7 +223,7 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 func isFocusChangingAction(name string) bool {
 	switch name {
 	case "left_click", "right_click", "middle_click", "double_click", "triple_click",
-		"left_click_drag", "left_mouse_up", "key", "hold_key":
+		"left_click_drag", "left_mouse_up", "key", "hold_key", "goto_cell":
 		return true
 	default:
 		return false
@@ -279,6 +292,12 @@ func (e *Executor) validateAction(action Action) error {
 		}
 	case "type":
 		return nil
+	case "goto_cell":
+		if _, err := ParseCell(action.Cell); err != nil {
+			return err
+		}
+	case "paste_block":
+		return ValidatePasteBlockText(action.Text)
 	case "key":
 		if action.Repeat < 0 {
 			return errors.New("cuse: key repeat cannot be negative")
@@ -396,6 +415,10 @@ func (e *Executor) runAction(ctx context.Context, action Action) (Result, error)
 			return Result{}, e.pasteText(action.Text)
 		}
 		return Result{}, e.driver.Type(action.Text)
+	case "goto_cell":
+		return Result{}, e.gotoCell(ctx, action.Cell)
+	case "paste_block":
+		return Result{}, e.pasteBlock(action.Text)
 	case "key":
 		key, mods, err := ParseChord(action.Key)
 		if err != nil {
@@ -499,6 +522,11 @@ func auditFields(action Action) map[string]any {
 		fields["x0"], fields["y0"] = action.Region.X0, action.Region.Y0
 		fields["x1"], fields["y1"] = action.Region.X1, action.Region.Y1
 	}
+	if action.Name == "goto_cell" {
+		if parsed, err := ParseCell(action.Cell); err == nil {
+			fields["cell"] = parsed.Name
+		}
+	}
 	return fields
 }
 
@@ -510,7 +538,7 @@ func failure(err error) Result {
 }
 
 func isKeyboardAction(name string) bool {
-	return name == "key" || name == "type" || name == "hold_key"
+	return name == "key" || name == "type" || name == "hold_key" || name == "goto_cell" || name == "paste_block"
 }
 
 func (e *Executor) isProtectedTitle(title string) (string, bool) {
@@ -578,6 +606,122 @@ func (e *Executor) pasteText(text string) error {
 	}
 	if pasteErr != nil {
 		return fmt.Errorf("cuse: paste: send paste keys: %w", pasteErr)
+	}
+	return nil
+}
+
+// gotoCell selects a spreadsheet cell using the keyboard only: Esc cancels any
+// cell edit, Ctrl+Home moves to A1, then Right and Down move by column and row.
+// It does not open a dialog and never types the address.
+func (e *Executor) gotoCell(ctx context.Context, addr string) error {
+	cell, err := ParseCell(addr)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.driver.KeyTap("esc"); err != nil {
+		return fmt.Errorf("cuse: goto_cell: press esc: %w", err)
+	}
+	if err := e.wait(ctx, gotoCellEscSettle); err != nil {
+		return err
+	}
+	if err := e.pressCtrlHome(ctx); err != nil {
+		return err
+	}
+	for range cell.Col - 1 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if e.gate.Stopped() {
+			return errors.New("cuse: execution stopped by gate")
+		}
+		if err := e.driver.KeyTap("right"); err != nil {
+			return fmt.Errorf("cuse: goto_cell: press right: %w", err)
+		}
+	}
+	for range cell.Row - 1 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if e.gate.Stopped() {
+			return errors.New("cuse: execution stopped by gate")
+		}
+		if err := e.driver.KeyTap("down"); err != nil {
+			return fmt.Errorf("cuse: goto_cell: press down: %w", err)
+		}
+	}
+	return nil
+}
+
+// gotoCellEscSettle lets the spreadsheet finish cancelling a cell edit before
+// Ctrl+Home is sent; 60ms was not enough on WPS (Ctrl+Home acted as Home).
+const gotoCellEscSettle = 150 * time.Millisecond
+
+// gotoCellModSettle separates holding Ctrl from pressing Home so the
+// spreadsheet sees Ctrl as down when Home arrives.
+const gotoCellModSettle = 30 * time.Millisecond
+
+// pressCtrlHome holds Ctrl, taps Home, and always releases Ctrl again.
+func (e *Executor) pressCtrlHome(ctx context.Context) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.driver.KeyToggle("ctrl", true); err != nil {
+		return fmt.Errorf("cuse: goto_cell: hold ctrl: %w", err)
+	}
+	defer func() {
+		if upErr := e.driver.KeyToggle("ctrl", false); upErr != nil && err == nil {
+			err = fmt.Errorf("cuse: goto_cell: release ctrl: %w", upErr)
+		}
+	}()
+	if err := e.wait(ctx, gotoCellModSettle); err != nil {
+		return err
+	}
+	if err := e.driver.KeyTap("home"); err != nil {
+		return fmt.Errorf("cuse: goto_cell: press home+ctrl: %w", err)
+	}
+	return e.wait(ctx, gotoCellModSettle)
+}
+
+// pasteBlock always pastes text through the clipboard regardless of length and
+// restores the previous clipboard text. If the clipboard cannot be read as text
+// (including non-text data such as an image), it fails without writing the
+// clipboard or sending any keys. It never falls back to typing key by key.
+func (e *Executor) pasteBlock(text string) error {
+	old, readErr := e.driver.ReadClipboard()
+	if errors.Is(readErr, ErrClipboardNotText) {
+		if err := e.gate.Record("clipboard", map[string]any{
+			"name":      "paste_block",
+			"clipboard": "preserved",
+			"reason":    "non_text",
+		}); err != nil {
+			return fmt.Errorf("cuse: paste_block: audit clipboard: %w", err)
+		}
+		return errors.New("cuse: paste_block: clipboard holds non-text data (for example an image); clear the clipboard or copy plain text first, then retry")
+	}
+	if readErr != nil {
+		_ = e.gate.Record("clipboard", map[string]any{
+			"name":      "paste_block",
+			"clipboard": "preserved",
+			"reason":    "read_failed",
+		})
+		return fmt.Errorf("cuse: paste_block: read clipboard: %w", readErr)
+	}
+	if err := e.driver.WriteClipboard(text); err != nil {
+		return fmt.Errorf("cuse: paste_block: write clipboard: %w", err)
+	}
+	if err := e.driver.PasteKeys(); err != nil {
+		return fmt.Errorf("cuse: paste_block: send paste keys: %w", err)
+	}
+	time.Sleep(pasteBlockSettle)
+	if e.driver.WriteClipboard(old) != nil {
+		_ = e.gate.Record("clipboard", map[string]any{
+			"name":      "paste_block",
+			"clipboard": "not restored",
+			"reason":    "restore_failed",
+		})
 	}
 	return nil
 }

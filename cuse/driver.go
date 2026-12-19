@@ -89,6 +89,7 @@ type Action struct {
 	Start      *Point
 	End        *Point
 	Text       string
+	Cell       string
 	Key        string
 	Repeat     int
 	Duration   time.Duration
