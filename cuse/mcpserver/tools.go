@@ -30,6 +30,7 @@ type toolSpec struct {
 	description string
 	action      string
 	schema      map[string]any
+	batchOnly   bool
 }
 
 func objectSchema(properties map[string]any, required ...string) map[string]any {
@@ -84,7 +85,11 @@ var toolSpecs = []toolSpec{
 	{name: "key", description: "Press a key or key combination. Join chords " + keyChordRule + " " + keyNamesRule, action: "key", schema: objectSchema(map[string]any{"text": stringSchema(), "repeat": integerSchema()}, "text")},
 	{name: "hold_key", description: "Hold a key for a duration in seconds.", action: "hold_key", schema: objectSchema(map[string]any{"text": stringSchema(), "duration": map[string]any{"type": "number"}}, "text", "duration")},
 	{name: "wait", description: "Wait for a duration in seconds. Do not call it alone: put it in a batch after the action it waits for, and end that batch with screenshot.", action: "wait", schema: objectSchema(map[string]any{"duration": map[string]any{"type": "number"}}, "duration")},
+	{name: "goto_cell", description: "Select a spreadsheet cell by its A1 address using the keyboard (batch only).", action: "goto_cell", schema: objectSchema(map[string]any{"cell": stringSchema()}, "cell"), batchOnly: true},
+	{name: "paste_block", description: "Paste text through the clipboard regardless of length (batch only).", action: "paste_block", schema: objectSchema(map[string]any{"text": stringSchema()}, "text"), batchOnly: true},
 }
+
+const spreadsheetBatchRule = ` Spreadsheets: goto_cell selects a cell by its A1 address using keyboard only; paste_block pastes its text through the clipboard regardless of length. To enter a table, goto_cell the top-left cell, then paste_block all rows as one block with Tab between columns and newline between rows; to fix one cell, goto_cell it, then paste_block the value or formula. Do not rely on where the cursor was left by an earlier batch. goto_cell sends keys to the foreground window, so make sure the spreadsheet is in front. goto_cell is not guaranteed correct when the sheet has frozen panes or hidden rows/columns. With Scroll Lock on, arrow keys scroll the sheet instead of moving the selection. Addresses are limited to columns A-AZ and rows 1-200. paste_block fails without typing if the clipboard holds non-text data. Example: {"actions_json":"[{\"action\":\"goto_cell\",\"cell\":\"A1\"},{\"action\":\"paste_block\",\"text\":\"a\\tb\\n1\\t2\"},{\"action\":\"screenshot\"}]"}`
 
 func clickSchema() map[string]any {
 	return objectSchema(map[string]any{"coordinate": pointSchema(), "text": stringSchema()})
@@ -140,6 +145,8 @@ func translateAction(name string, raw json.RawMessage) (cuse.Action, error) {
 		switch name {
 		case "type":
 			action.Text = text
+		case "paste_block":
+			action.Text = text
 		case "key", "hold_key":
 			action.Key = text
 		default:
@@ -147,6 +154,13 @@ func translateAction(name string, raw json.RawMessage) (cuse.Action, error) {
 				action.Modifiers = strings.Split(text, "+")
 			}
 		}
+	}
+	if data, ok := args["cell"]; ok {
+		var cell string
+		if err := json.Unmarshal(data, &cell); err != nil {
+			return cuse.Action{}, errors.New("mcpserver: cell must be a string")
+		}
+		action.Cell = cell
 	}
 	if data, ok := args["repeat"]; ok {
 		if err := json.Unmarshal(data, &action.Repeat); err != nil {
@@ -175,6 +189,18 @@ func translateAction(name string, raw json.RawMessage) (cuse.Action, error) {
 			return cuse.Action{}, errors.New("mcpserver: duration exceeds the supported range")
 		}
 		action.Duration = time.Duration(nanoseconds)
+	}
+	if name == "goto_cell" {
+		parsed, err := cuse.ParseCell(action.Cell)
+		if err != nil {
+			return cuse.Action{}, err
+		}
+		action.Cell = parsed.Name
+	}
+	if name == "paste_block" {
+		if err := cuse.ValidatePasteBlockText(action.Text); err != nil {
+			return cuse.Action{}, err
+		}
 	}
 	return action, nil
 }
@@ -296,7 +322,7 @@ func batchSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"actions_json": map[string]any{
 			"type":        "string",
-			"description": `A JSON array of 1–20 action objects. For each item use "action" for the desktop tool name and include only its arguments, e.g. [{"action":"wait","duration":0},{"action":"cursor_position"}]. Screenshot or zoom must be last.`,
+			"description": `A JSON array of 1–20 action objects. For each item use "action" for the tool name (or goto_cell / paste_block) and include only its arguments, e.g. [{"action":"wait","duration":0},{"action":"cursor_position"}]. Screenshot or zoom must be last.`,
 		},
 	}, "actions_json")
 }

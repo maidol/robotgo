@@ -37,6 +37,9 @@ const serverInstructions = `Each tool call costs a full model turn. To save turn
 func NewServer(ctx context.Context, executor Executor) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "robotgo-mcp", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: serverInstructions})
 	for _, spec := range toolSpecs {
+		if spec.batchOnly {
+			continue
+		}
 		toolSpec := spec
 		server.AddTool(&mcp.Tool{Name: toolSpec.name, Description: toolSpec.description, InputSchema: toolSpec.schema}, func(callCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return handleTool(callCtx, ctx, executor, toolSpec, request.Params.Arguments)
@@ -44,7 +47,7 @@ func NewServer(ctx context.Context, executor Executor) *mcp.Server {
 	}
 	server.AddTool(&mcp.Tool{
 		Name:        "batch",
-		Description: "Execute a known sequence of computer-use actions in order: at most 20 actions and at most 30 seconds of wait in total. Put wait inside the batch instead of calling it alone. End with screenshot or zoom when the result must be seen. A batch stops at its first failed action, so read its result before the next batch. Do not put a submit or send action in the same batch as the fields it depends on." + " For key actions, join chords " + keyChordRule + " " + keyNamesRule,
+		Description: "Execute a known sequence of computer-use actions in order: at most 20 actions and at most 30 seconds of wait in total. Put wait inside the batch instead of calling it alone. End with screenshot or zoom when the result must be seen. A batch stops at its first failed action, so read its result before the next batch. Do not put a submit or send action in the same batch as the fields it depends on." + " For key actions, join chords " + keyChordRule + " " + keyNamesRule + spreadsheetBatchRule,
 		InputSchema: batchSchema(),
 	}, func(callCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return handleBatch(callCtx, ctx, executor, request.Params.Arguments)
