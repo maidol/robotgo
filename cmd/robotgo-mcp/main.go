@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -111,7 +112,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		return 1
 	}
 	if cfg.dryRun {
-		driver = dryRunDriver{Driver: driver}
+		driver = &dryRunDriver{Driver: driver}
 	}
 
 	audit, err := deps.OpenAudit(cfg.auditLog)
@@ -405,17 +406,38 @@ func shutdown(cancel context.CancelFunc, closeExecutor func() error) error {
 	return closeExecutor()
 }
 
-type dryRunDriver struct{ cuse.Driver }
+type dryRunDriver struct {
+	cuse.Driver
+	mu      sync.Mutex
+	text    string
+	written bool
+}
 
-func (dryRunDriver) Move(int, int) error            { return nil }
-func (dryRunDriver) Click(string, bool) error       { return nil }
-func (dryRunDriver) Toggle(string, bool) error      { return nil }
-func (dryRunDriver) KeyToggle(string, bool) error   { return nil }
-func (dryRunDriver) KeyTap(string, ...string) error { return nil }
-func (dryRunDriver) Type(string) error              { return nil }
-func (dryRunDriver) WriteClipboard(string) error    { return nil }
-func (dryRunDriver) PasteKeys() error               { return nil }
-func (dryRunDriver) Scroll(int, string) error       { return nil }
+func (*dryRunDriver) Move(int, int) error            { return nil }
+func (*dryRunDriver) Click(string, bool) error       { return nil }
+func (*dryRunDriver) Toggle(string, bool) error      { return nil }
+func (*dryRunDriver) KeyToggle(string, bool) error   { return nil }
+func (*dryRunDriver) KeyTap(string, ...string) error { return nil }
+func (*dryRunDriver) Type(string) error              { return nil }
+func (*dryRunDriver) PasteKeys() error               { return nil }
+func (*dryRunDriver) Scroll(int, string) error       { return nil }
+
+func (d *dryRunDriver) WriteClipboard(text string) error {
+	d.mu.Lock()
+	d.text = text
+	d.written = true
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *dryRunDriver) ReadClipboard() (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.written {
+		return d.text, nil
+	}
+	return d.Driver.ReadClipboard()
+}
 
 func main() {
 	args := os.Args[1:]

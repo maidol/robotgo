@@ -585,6 +585,9 @@ func (e *Executor) pasteText(text string) error {
 	if err := e.driver.WriteClipboard(text); err != nil {
 		return fmt.Errorf("cuse: paste: write clipboard: %w", err)
 	}
+	if err := e.verifyClipboardText("type", text); err != nil {
+		return fmt.Errorf("cuse: paste: %w", err)
+	}
 	pasteErr := e.driver.PasteKeys()
 	if pasteErr == nil {
 		time.Sleep(pasteSettle)
@@ -685,6 +688,43 @@ func (e *Executor) pressCtrlHome(ctx context.Context) (err error) {
 	return e.wait(ctx, gotoCellModSettle)
 }
 
+var (
+	errClipboardReadbackMismatch = errors.New("clipboard content changed after write; another program may have taken over the clipboard; no paste keys were sent; retry once")
+	errClipboardReadbackNotText  = errors.New("clipboard holds non-text data after write (for example an image); another program may have taken over the clipboard; no paste keys were sent; retry once")
+)
+
+// verifyClipboardText reads the clipboard back after WriteClipboard(text) and
+// requires the exact same string. On failure it records a clipboard audit entry
+// (best effort) and returns an error; the caller must not send paste keys.
+func (e *Executor) verifyClipboardText(name, text string) error {
+	got, err := e.driver.ReadClipboard()
+	if errors.Is(err, ErrClipboardNotText) {
+		_ = e.gate.Record("clipboard", map[string]any{
+			"name":      name,
+			"clipboard": "not restored",
+			"reason":    "readback_non_text",
+		})
+		return errClipboardReadbackNotText
+	}
+	if err != nil {
+		_ = e.gate.Record("clipboard", map[string]any{
+			"name":      name,
+			"clipboard": "not restored",
+			"reason":    "readback_failed",
+		})
+		return fmt.Errorf("read clipboard after write: %w; another program may have taken over the clipboard; no paste keys were sent; retry once", err)
+	}
+	if got != text {
+		_ = e.gate.Record("clipboard", map[string]any{
+			"name":      name,
+			"clipboard": "not restored",
+			"reason":    "readback_mismatch",
+		})
+		return errClipboardReadbackMismatch
+	}
+	return nil
+}
+
 // pasteBlock always pastes text through the clipboard regardless of length and
 // restores the previous clipboard text. If the clipboard cannot be read as text
 // (including non-text data such as an image), it fails without writing the
@@ -711,6 +751,9 @@ func (e *Executor) pasteBlock(text string) error {
 	}
 	if err := e.driver.WriteClipboard(text); err != nil {
 		return fmt.Errorf("cuse: paste_block: write clipboard: %w", err)
+	}
+	if err := e.verifyClipboardText("paste_block", text); err != nil {
+		return fmt.Errorf("cuse: paste_block: %w", err)
 	}
 	if err := e.driver.PasteKeys(); err != nil {
 		return fmt.Errorf("cuse: paste_block: send paste keys: %w", err)

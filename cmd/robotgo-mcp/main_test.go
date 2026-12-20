@@ -39,6 +39,66 @@ func TestRecoveryApplyRequiresExplicitAttestation(t *testing.T) {
 	}
 }
 
+type dryRunTestDriver struct {
+	startupTestDriver
+	clipboard      string
+	readErr        error
+	writeCalls     int
+	pasteKeysCalls int
+}
+
+func (d *dryRunTestDriver) ReadClipboard() (string, error) {
+	return d.clipboard, d.readErr
+}
+
+func (d *dryRunTestDriver) WriteClipboard(string) error {
+	d.writeCalls++
+	return nil
+}
+
+func (d *dryRunTestDriver) PasteKeys() error {
+	d.pasteKeysCalls++
+	return nil
+}
+
+type dryRunTestGate struct{}
+
+func (dryRunTestGate) Stopped() bool                       { return false }
+func (dryRunTestGate) Record(string, map[string]any) error { return nil }
+
+func TestDryRunPasteBlockSimulatesClipboard(t *testing.T) {
+	real := &dryRunTestDriver{clipboard: "old"}
+	driver := &dryRunDriver{Driver: real}
+	e, err := cuse.NewExecutor(driver, dryRunTestGate{}, cuse.ScaleConfig{MaxLongEdge: 1920, MaxPixels: 1920 * 1080})
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+	res := e.Execute(context.Background(), []cuse.Action{{Name: "paste_block", Text: "a\tb\n1\t2"}})
+	if len(res) != 1 || res[0].Err != nil || res[0].Text != "OK" {
+		t.Fatalf("dry-run paste_block = %+v, want OK", res)
+	}
+	if real.writeCalls != 0 || real.pasteKeysCalls != 0 {
+		t.Fatalf("dry-run touched embedded driver: writeCalls=%d pasteKeysCalls=%d", real.writeCalls, real.pasteKeysCalls)
+	}
+}
+
+func TestDryRunPasteBlockKeepsInitialNonTextCheck(t *testing.T) {
+	real := &dryRunTestDriver{readErr: cuse.ErrClipboardNotText}
+	driver := &dryRunDriver{Driver: real}
+	e, err := cuse.NewExecutor(driver, dryRunTestGate{}, cuse.ScaleConfig{MaxLongEdge: 1920, MaxPixels: 1920 * 1080})
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+	res := e.Execute(context.Background(), []cuse.Action{{Name: "paste_block", Text: "x"}})
+	const want = "cuse: paste_block: clipboard holds non-text data (for example an image); clear the clipboard or copy plain text first, then retry"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != want {
+		t.Fatalf("dry-run paste_block result = %+v, want %q", res, want)
+	}
+	if real.writeCalls != 0 || real.pasteKeysCalls != 0 {
+		t.Fatalf("dry-run touched embedded driver: writeCalls=%d pasteKeysCalls=%d", real.writeCalls, real.pasteKeysCalls)
+	}
+}
+
 type startupTestDriver struct{}
 
 func (*startupTestDriver) ScreenSize() (int, int)                      { return 1920, 1080 }

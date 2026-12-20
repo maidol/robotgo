@@ -14,8 +14,10 @@ type memoryClipboardDriver struct {
 	*fakeDriver
 	clipboard      string
 	readErr        error
+	readErrFn      func(call int) error
 	writeErr       error
 	writeErrFn     func(call int, text string) error
+	afterWrite     func(call int, text string)
 	pasteKeysErr   error
 	readCalls      int
 	pasteKeysCalls int
@@ -35,6 +37,11 @@ func newMemoryClipboardDriver(initial string) *memoryClipboardDriver {
 func (d *memoryClipboardDriver) ReadClipboard() (string, error) {
 	d.readCalls++
 	d.events = append(d.events, "read_clipboard")
+	if d.readErrFn != nil {
+		if err := d.readErrFn(d.readCalls); err != nil {
+			return "", err
+		}
+	}
 	if d.readErr != nil {
 		return "", d.readErr
 	}
@@ -53,6 +60,9 @@ func (d *memoryClipboardDriver) WriteClipboard(text string) error {
 		return d.writeErr
 	}
 	d.clipboard = text
+	if d.afterWrite != nil {
+		d.afterWrite(len(d.writes), text)
+	}
 	return nil
 }
 
@@ -191,7 +201,12 @@ func TestPasteReadFailureStillPastesAndRecordsAudit(t *testing.T) {
 	// 判据 C6 变异 10: 读剪贴板失败时仍粘贴，但不写回，并在审计中记录 clipboard: not restored
 	gate := &fakeGate{}
 	d := newMemoryClipboardDriver("initial")
-	d.readErr = errors.New("read failed")
+	d.readErrFn = func(call int) error {
+		if call == 1 {
+			return errors.New("read failed")
+		}
+		return nil
+	}
 
 	e, err := NewExecutor(d, gate, ScaleConfig{})
 	if err != nil {
@@ -285,7 +300,7 @@ func TestPasteThreeClipboardStatesCallSequence(t *testing.T) {
 		if len(res) != 1 || res[0].Err != nil {
 			t.Fatalf("expected success, got: %+v", res)
 		}
-		wantEvents := []string{"read_clipboard", "write_clipboard", "paste_keys", "write_clipboard"}
+		wantEvents := []string{"read_clipboard", "write_clipboard", "read_clipboard", "paste_keys", "write_clipboard"}
 		if !reflect.DeepEqual(d.events, wantEvents) {
 			t.Fatalf("driver call sequence = %v, want %v", d.events, wantEvents)
 		}
@@ -309,7 +324,7 @@ func TestPasteThreeClipboardStatesCallSequence(t *testing.T) {
 		if len(res) != 1 || res[0].Err != nil {
 			t.Fatalf("expected success, got: %+v", res)
 		}
-		wantEvents := []string{"read_clipboard", "write_clipboard", "paste_keys", "write_clipboard"}
+		wantEvents := []string{"read_clipboard", "write_clipboard", "read_clipboard", "paste_keys", "write_clipboard"}
 		if !reflect.DeepEqual(d.events, wantEvents) {
 			t.Fatalf("driver call sequence = %v, want %v", d.events, wantEvents)
 		}
@@ -361,7 +376,12 @@ func TestPasteAuditReasonsForReadAndRestoreFailure(t *testing.T) {
 	t.Run("read_failed", func(t *testing.T) {
 		gate := &fakeGate{}
 		d := newMemoryClipboardDriver("old")
-		d.readErr = errors.New("open clipboard failed")
+		d.readErrFn = func(call int) error {
+			if call == 1 {
+				return errors.New("open clipboard failed")
+			}
+			return nil
+		}
 		e, err := NewExecutor(d, gate, ScaleConfig{})
 		if err != nil {
 			t.Fatalf("new executor: %v", err)
@@ -467,4 +487,126 @@ func TestPasteNonTextStillEnforcesProtectedWindowAndTypeSettle(t *testing.T) {
 			t.Fatalf("type=%d writes=%v paste=%d", d.typeCalls, d.writes, d.pasteKeysCalls)
 		}
 	})
+}
+
+func TestPasteTextReadbackMismatchDoesNotFallbackToType(t *testing.T) {
+	const longText = "long text exceeding twenty runes"
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.afterWrite = func(_ int, _ string) { d.clipboard = "changed" }
+	e, err := NewExecutor(d, gate, ScaleConfig{})
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+
+	res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+	const wantErr = "cuse: paste: clipboard content changed after write; another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("type result = %+v, want %q", res, wantErr)
+	}
+	if !reflect.DeepEqual(d.events, []string{"read_clipboard", "write_clipboard", "read_clipboard"}) {
+		t.Fatalf("events = %v", d.events)
+	}
+	if !reflect.DeepEqual(d.writes, []string{longText}) || d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+	}
+	wantAudit := []map[string]any{{
+		"name":      "type",
+		"clipboard": "not restored",
+		"reason":    "readback_mismatch",
+	}}
+	if audits := clipboardAuditRecords(gate); !reflect.DeepEqual(audits, wantAudit) {
+		t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+	}
+}
+
+func TestPasteTextReadbackNonTextDoesNotFallbackToType(t *testing.T) {
+	const longText = "long text exceeding twenty runes"
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.readErrFn = func(call int) error {
+		if call == 2 {
+			return ErrClipboardNotText
+		}
+		return nil
+	}
+	e, err := NewExecutor(d, gate, ScaleConfig{})
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+
+	res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+	const wantErr = "cuse: paste: clipboard holds non-text data after write (for example an image); another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("type result = %+v, want %q", res, wantErr)
+	}
+	if !reflect.DeepEqual(d.events, []string{"read_clipboard", "write_clipboard", "read_clipboard"}) {
+		t.Fatalf("events = %v", d.events)
+	}
+	if !reflect.DeepEqual(d.writes, []string{longText}) || d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+	}
+	wantAudit := []map[string]any{{
+		"name":      "type",
+		"clipboard": "not restored",
+		"reason":    "readback_non_text",
+	}}
+	if audits := clipboardAuditRecords(gate); !reflect.DeepEqual(audits, wantAudit) {
+		t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+	}
+}
+
+func TestPasteTextReadbackReadFailureDoesNotFallbackToType(t *testing.T) {
+	const longText = "long text exceeding twenty runes"
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.readErrFn = func(call int) error {
+		if call == 2 {
+			return errors.New("read failed")
+		}
+		return nil
+	}
+	e, err := NewExecutor(d, gate, ScaleConfig{})
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+
+	res := e.Execute(context.Background(), []Action{{Name: "type", Text: longText}})
+	const wantErr = "cuse: paste: read clipboard after write: read failed; another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("type result = %+v, want %q", res, wantErr)
+	}
+	if !reflect.DeepEqual(d.writes, []string{longText}) || d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+	}
+	wantAudit := []map[string]any{{
+		"name":      "type",
+		"clipboard": "not restored",
+		"reason":    "readback_failed",
+	}}
+	if audits := clipboardAuditRecords(gate); !reflect.DeepEqual(audits, wantAudit) {
+		t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+	}
+}
+
+func TestPasteTextReadbackNewlineDifferenceIsMismatch(t *testing.T) {
+	const text = "first line\nsecond line"
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.afterWrite = func(_ int, _ string) {
+		d.clipboard = strings.ReplaceAll(text, "\n", "\r\n")
+	}
+	e, err := NewExecutor(d, gate, ScaleConfig{})
+	if err != nil {
+		t.Fatalf("new executor: %v", err)
+	}
+
+	res := e.Execute(context.Background(), []Action{{Name: "type", Text: text}})
+	const wantErr = "cuse: paste: clipboard content changed after write; another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("type result = %+v, want %q", res, wantErr)
+	}
+	if d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("pasteKeys=%d type=%d", d.pasteKeysCalls, d.typeCalls)
+	}
 }

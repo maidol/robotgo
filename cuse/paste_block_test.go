@@ -39,7 +39,7 @@ func TestPasteBlockShortTextUsesClipboard(t *testing.T) {
 	if len(res) != 1 || res[0].Err != nil {
 		t.Fatalf("paste_block failed: %+v", res)
 	}
-	wantEvents := []string{"read_clipboard", "write_clipboard", "paste_keys", "write_clipboard"}
+	wantEvents := []string{"read_clipboard", "write_clipboard", "read_clipboard", "paste_keys", "write_clipboard"}
 	if !reflect.DeepEqual(d.events, wantEvents) {
 		t.Fatalf("events = %v, want %v", d.events, wantEvents)
 	}
@@ -270,5 +270,208 @@ func TestPasteBlockVerbatimText(t *testing.T) {
 	}
 	if len(d.writes) != 2 || d.writes[0] != text || d.typeCalls != 0 {
 		t.Fatalf("writes = %q, typeCalls = %d", d.writes, d.typeCalls)
+	}
+}
+
+func TestPasteBlockReadbackMismatchErrorsWithoutPasteKeys(t *testing.T) {
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.afterWrite = func(_ int, _ string) { d.clipboard = "changed" }
+	e := newPasteBlockExecutor(t, d, gate)
+
+	res := e.Execute(context.Background(), []Action{{Name: "paste_block", Text: "x"}})
+	const wantErr = "cuse: paste_block: clipboard content changed after write; another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("paste_block result = %+v, want %q", res, wantErr)
+	}
+	if !reflect.DeepEqual(d.events, []string{"read_clipboard", "write_clipboard", "read_clipboard"}) {
+		t.Fatalf("events = %v", d.events)
+	}
+	if !reflect.DeepEqual(d.writes, []string{"x"}) || d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+	}
+	wantAudit := []map[string]any{{
+		"name":      "paste_block",
+		"clipboard": "not restored",
+		"reason":    "readback_mismatch",
+	}}
+	if audits := clipboardAuditRecords(gate); !reflect.DeepEqual(audits, wantAudit) {
+		t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+	}
+}
+
+func TestPasteBlockReadbackNonTextErrorsWithoutPasteKeys(t *testing.T) {
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.readErrFn = func(call int) error {
+		if call == 2 {
+			return ErrClipboardNotText
+		}
+		return nil
+	}
+	e := newPasteBlockExecutor(t, d, gate)
+
+	res := e.Execute(context.Background(), []Action{{Name: "paste_block", Text: "x"}})
+	const wantErr = "cuse: paste_block: clipboard holds non-text data after write (for example an image); another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("paste_block result = %+v, want %q", res, wantErr)
+	}
+	if !reflect.DeepEqual(d.events, []string{"read_clipboard", "write_clipboard", "read_clipboard"}) {
+		t.Fatalf("events = %v", d.events)
+	}
+	if !reflect.DeepEqual(d.writes, []string{"x"}) || d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+	}
+	wantAudit := []map[string]any{{
+		"name":      "paste_block",
+		"clipboard": "not restored",
+		"reason":    "readback_non_text",
+	}}
+	if audits := clipboardAuditRecords(gate); !reflect.DeepEqual(audits, wantAudit) {
+		t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+	}
+}
+
+func TestPasteBlockReadbackReadFailureErrorsWithoutPasteKeys(t *testing.T) {
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.readErrFn = func(call int) error {
+		if call == 2 {
+			return errors.New("read failed")
+		}
+		return nil
+	}
+	e := newPasteBlockExecutor(t, d, gate)
+
+	res := e.Execute(context.Background(), []Action{{Name: "paste_block", Text: "x"}})
+	const wantErr = "cuse: paste_block: read clipboard after write: read failed; another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("paste_block result = %+v, want %q", res, wantErr)
+	}
+	if !reflect.DeepEqual(d.writes, []string{"x"}) || d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q pasteKeys=%d type=%d", d.writes, d.pasteKeysCalls, d.typeCalls)
+	}
+	wantAudit := []map[string]any{{
+		"name":      "paste_block",
+		"clipboard": "not restored",
+		"reason":    "readback_failed",
+	}}
+	if audits := clipboardAuditRecords(gate); !reflect.DeepEqual(audits, wantAudit) {
+		t.Fatalf("clipboard audits = %#v, want %#v", audits, wantAudit)
+	}
+}
+
+func TestPasteBlockReadbackNewlineDifferenceIsMismatch(t *testing.T) {
+	const text = "a\nb"
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	d.afterWrite = func(_ int, _ string) {
+		d.clipboard = strings.ReplaceAll(text, "\n", "\r\n")
+	}
+	e := newPasteBlockExecutor(t, d, gate)
+
+	res := e.Execute(context.Background(), []Action{{Name: "paste_block", Text: text}})
+	const wantErr = "cuse: paste_block: clipboard content changed after write; another program may have taken over the clipboard; no paste keys were sent; retry once"
+	if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+		t.Fatalf("paste_block result = %+v, want %q", res, wantErr)
+	}
+	if d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+		t.Fatalf("pasteKeys=%d type=%d", d.pasteKeysCalls, d.typeCalls)
+	}
+}
+
+func TestPasteBlockEmptyOldClipboardRestoredToEmpty(t *testing.T) {
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("")
+	e := newPasteBlockExecutor(t, d, gate)
+
+	res := e.Execute(context.Background(), []Action{{Name: "paste_block", Text: "a\tb\n1\t2"}})
+	if len(res) != 1 || res[0].Err != nil {
+		t.Fatalf("paste_block failed: %+v", res)
+	}
+	if !reflect.DeepEqual(d.writes, []string{"a\tb\n1\t2", ""}) || d.clipboard != "" || d.pasteKeysCalls != 1 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q clipboard=%q pasteKeys=%d type=%d", d.writes, d.clipboard, d.pasteKeysCalls, d.typeCalls)
+	}
+	if audits := clipboardAuditRecords(gate); len(audits) != 0 {
+		t.Fatalf("unexpected clipboard audits: %#v", audits)
+	}
+}
+
+func longPasteBlockText() string {
+	var b strings.Builder
+	for row := 1; row <= 20; row++ {
+		if row > 1 {
+			b.WriteByte('\n')
+		}
+		for col := 1; col <= 11; col++ {
+			if col > 1 {
+				b.WriteByte('\t')
+			}
+			fmt.Fprintf(&b, "r%02dc%02d", row, col)
+		}
+	}
+	return b.String()
+}
+
+func TestPasteBlockLongTextReadbackVerbatim(t *testing.T) {
+	text := longPasteBlockText()
+
+	t.Run("success", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("old")
+		e := newPasteBlockExecutor(t, d, gate)
+
+		res := e.Execute(context.Background(), []Action{{Name: "paste_block", Text: text}})
+		if len(res) != 1 || res[0].Err != nil {
+			t.Fatalf("paste_block failed: %+v", res)
+		}
+		if !reflect.DeepEqual(d.writes, []string{text, "old"}) || d.pasteKeysCalls != 1 || d.typeCalls != 0 {
+			t.Fatalf("writes=%d pasteKeys=%d type=%d", len(d.writes), d.pasteKeysCalls, d.typeCalls)
+		}
+	})
+
+	t.Run("tail_changed", func(t *testing.T) {
+		gate := &fakeGate{}
+		d := newMemoryClipboardDriver("old")
+		d.afterWrite = func(_ int, _ string) {
+			d.clipboard = text[:len(text)-1] + "X"
+		}
+		e := newPasteBlockExecutor(t, d, gate)
+
+		res := e.Execute(context.Background(), []Action{{Name: "paste_block", Text: text}})
+		const wantErr = "cuse: paste_block: clipboard content changed after write; another program may have taken over the clipboard; no paste keys were sent; retry once"
+		if len(res) != 1 || res[0].Err == nil || res[0].Err.Error() != wantErr {
+			t.Fatalf("paste_block result = %+v, want %q", res, wantErr)
+		}
+		if d.pasteKeysCalls != 0 || d.typeCalls != 0 {
+			t.Fatalf("pasteKeys=%d type=%d", d.pasteKeysCalls, d.typeCalls)
+		}
+	})
+}
+
+func TestPasteBlockConsecutiveInBatchRestoreBetween(t *testing.T) {
+	gate := &fakeGate{}
+	d := newMemoryClipboardDriver("old")
+	e := newPasteBlockExecutor(t, d, gate)
+
+	res := e.Execute(context.Background(), []Action{
+		{Name: "paste_block", Text: "first"},
+		{Name: "paste_block", Text: "second"},
+	})
+	for i, r := range res {
+		if r.Err != nil {
+			t.Fatalf("action %d failed: %v", i, r.Err)
+		}
+	}
+	wantWrites := []string{"first", "old", "second", "old"}
+	if !reflect.DeepEqual(d.writes, wantWrites) || d.clipboard != "old" || d.pasteKeysCalls != 2 || d.typeCalls != 0 {
+		t.Fatalf("writes=%q clipboard=%q pasteKeys=%d type=%d", d.writes, d.clipboard, d.pasteKeysCalls, d.typeCalls)
+	}
+	wantEvents := []string{
+		"read_clipboard", "write_clipboard", "read_clipboard", "paste_keys", "write_clipboard",
+		"read_clipboard", "write_clipboard", "read_clipboard", "paste_keys", "write_clipboard",
+	}
+	if !reflect.DeepEqual(d.events, wantEvents) {
+		t.Fatalf("events = %v, want %v", d.events, wantEvents)
 	}
 }

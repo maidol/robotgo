@@ -34,6 +34,7 @@ type testDriver struct {
 	captureImg image.Image
 	keyTaps    int
 	toggleLog  []string
+	clipboard  string
 }
 
 func (d *testDriver) ScreenSize() (int, int)                      { return 1920, 1080 }
@@ -58,11 +59,15 @@ func (d *testDriver) KeyTap(string, ...string) error {
 	return nil
 }
 func (d *testDriver) Type(string) error              { d.inputCalls++; return nil }
-func (d *testDriver) ReadClipboard() (string, error) { return "", nil }
-func (d *testDriver) WriteClipboard(string) error    { d.inputCalls++; return nil }
-func (d *testDriver) PasteKeys() error               { d.inputCalls++; return nil }
-func (d *testDriver) Scroll(int, string) error       { d.inputCalls++; return nil }
-func (d *testDriver) ForegroundTitle() string        { return "" }
+func (d *testDriver) ReadClipboard() (string, error) { return d.clipboard, nil }
+func (d *testDriver) WriteClipboard(text string) error {
+	d.inputCalls++
+	d.clipboard = text
+	return nil
+}
+func (d *testDriver) PasteKeys() error         { d.inputCalls++; return nil }
+func (d *testDriver) Scroll(int, string) error { d.inputCalls++; return nil }
+func (d *testDriver) ForegroundTitle() string  { return "" }
 
 type testGate struct {
 	stopped   bool
