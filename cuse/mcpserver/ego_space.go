@@ -32,7 +32,7 @@ func RegisterEgoSpace(root context.Context, server *mcp.Server, space *ego.Dedic
 		{"open", "Open an HTTP(S) page in the dedicated Space's default new tab (tab=p1). Use ego_navigate if p1 already contains a web page.", []string{"tab", "url"}},
 		{"navigate", "Navigate the specified managed tab in the dedicated Ego Space to an HTTP(S) page.", []string{"tab", "url"}},
 		{"read", "Read bounded visible text and discover controls in one Ego tab. Each control is [id, tag, label, type]; type is set for inputs and buttons. A button without an ID is listed as button=<label>; pass that as element to click it. unread_frames appears when the page embeds visible frames; their content was not read. To run several fill, click or read actions in one call, use ego_batch.", []string{"tab"}},
-		{"screenshot", "Return a viewport screenshot of one Ego tab.", []string{"tab"}},
+		{"screenshot", "Return a viewport screenshot of one Ego tab. Its positions are inside the page: never use them for desktop clicks.", []string{"tab"}},
 		{"scroll", "Scroll one Ego tab up or down.", []string{"tab", "direction"}},
 		{"click", "Click a visible button of type=button by its live DOM ID, or by button=<label> as ego_read lists it when it has no ID. Obtain confirmation before any action that sends or submits data. To run several fill, click or read actions in one call, use ego_batch.", []string{"tab", "element"}},
 		{"fill", "Fill a visible textarea or text/search input by its live DOM ID without submitting it. Other input types, such as email, are refused. Text with line breaks needs a textarea. To run several fill, click or read actions in one call, use ego_batch.", []string{"tab", "element", "text"}},

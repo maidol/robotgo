@@ -39,7 +39,7 @@ func TestEgoToolsDisabledKeepsDesktopContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Desktop-only MCP response with batch advertising actions_json.
-	const want = "928f57f67f5d0e8c343889fbffe14adb73b7e5fccae1291c0d4b59c0f6bd9c49"
+	const want = "842b688940c5bcd7a1bffe2e7d0db0a461a52c65ef77df05e678da9da03a4dc7"
 	if got := fmt.Sprintf("%x", sha256.Sum256(contract)); got != want {
 		t.Errorf("desktop tool descriptions, schemas or instructions changed: got %s, want %s", got, want)
 	}
@@ -55,10 +55,11 @@ func TestEgoBatchFamilyDescriptionsSteerToBatch(t *testing.T) {
 	}
 	const single = " To run several fill, click or read actions in one call, use ego_batch."
 	want := map[string]string{
-		"ego_batch": "Run 1–12 fill, click or read actions in order on one document in the specified managed tab. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). element is the first column of ego_read, copied exactly, never a CSS selector, for example [{\"action\":\"fill\",\"element\":\"startDate\",\"text\":\"2026-01-05\"},{\"action\":\"click\",\"element\":\"button=Search\"}]. Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data. Use one batch for a known sequence of fill, click and read actions instead of calling ego_fill, ego_click and ego_read one by one. Element ids must be current; if the page may have changed since you got them, get them again first. End with read to check the results, except on a signed-in page, where read must not be used. Put a click that navigates to another page or reloads this one, such as a search button, last, because that ends the batch; then call ego_read for the results. Do not put a click that sends or submits data in the same batch as the fills it depends on; confirm, then send it in its own batch. Use ego_navigate, not a batch, to change pages.",
-		"ego_read":  "Read bounded visible text and discover controls in one Ego tab. Each control is [id, tag, label, type]; type is set for inputs and buttons. A button without an ID is listed as button=<label>; pass that as element to click it. unread_frames appears when the page embeds visible frames; their content was not read." + single,
-		"ego_click": "Click a visible button of type=button by its live DOM ID, or by button=<label> as ego_read lists it when it has no ID. Obtain confirmation before any action that sends or submits data." + single,
-		"ego_fill":  "Fill a visible textarea or text/search input by its live DOM ID without submitting it. Other input types, such as email, are refused. Text with line breaks needs a textarea." + single,
+		"ego_batch":      "Run 1–12 fill, click or read actions in order on one document in the specified managed tab. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). element is the first column of ego_read, copied exactly, never a CSS selector, for example [{\"action\":\"fill\",\"element\":\"startDate\",\"text\":\"2026-01-05\"},{\"action\":\"click\",\"element\":\"button=Search\"}]. Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data. Use one batch for a known sequence of fill, click and read actions instead of calling ego_fill, ego_click and ego_read one by one. Element ids must be current; if the page may have changed since you got them, get them again first. End with read to check the results, except on a signed-in page, where read must not be used. Put a click that navigates to another page or reloads this one, such as a search button, last, because that ends the batch; then call ego_read for the results. Do not put a click that sends or submits data in the same batch as the fills it depends on; confirm, then send it in its own batch. Use ego_navigate, not a batch, to change pages.",
+		"ego_screenshot": "Return a viewport screenshot of one Ego tab. Its positions are inside the page: never use them for desktop clicks.",
+		"ego_read":       "Read bounded visible text and discover controls in one Ego tab. Each control is [id, tag, label, type]; type is set for inputs and buttons. A button without an ID is listed as button=<label>; pass that as element to click it. unread_frames appears when the page embeds visible frames; their content was not read." + single,
+		"ego_click":      "Click a visible button of type=button by its live DOM ID, or by button=<label> as ego_read lists it when it has no ID. Obtain confirmation before any action that sends or submits data." + single,
+		"ego_fill":       "Fill a visible textarea or text/search input by its live DOM ID without submitting it. Other input types, such as email, are refused. Text with line breaks needs a textarea." + single,
 	}
 	seen := map[string]bool{}
 	for _, tool := range listed.Tools {
