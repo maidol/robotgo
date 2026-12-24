@@ -768,7 +768,7 @@ By default, `robotgo-mcp` protects against accidental keystrokes into windows ho
   ```
 Non-keyboard actions (`left_click`, `mouse_move`, `scroll`, etc.) are never blocked, allowing the agent to click target application windows to bring them into focus before typing. If the platform cannot determine the window title (empty string), the action is allowed and an audit record with `focus: unknown` is recorded.
 
-The guard only covers windows on the list. Keys sent while any other window has focus go to that window, so before typing in another window, click it or its taskbar button and check in a screenshot that it is in front.
+The guard only covers windows on the list. Keys sent while any other window has focus go to that window, so click the target window before typing in it. This also applies after the user replies: focus is then usually in their chat window, even if a screenshot still shows the target application in front.
 
 ### HTTP mode (remote)
 
