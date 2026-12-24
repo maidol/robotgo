@@ -10,8 +10,8 @@
    - 哪些动作必须先确认：发送、提交、付款、删除。
 
    用户没有另外说明时，按默认办：第二项直接做，第三项每次做之前确认一次。任务原文已经写明的项不要再问。
-2. **读一次 Ego 自带的帮助。** 先跑一个只做这件事的 `ego_script`：`console.log(await ego.helpers.help());`。TaskSpace、`handOff`、`claimTaskSpace`、`page.cdp` 等写法都以这份帮助为准，不要凭记忆猜。
-3. **工具拒绝不等于做不到。** `ego_click`、`ego_batch` 只能点 `type=button` 的按钮，只能填文本框。碰到列表项（`LI`）、`div role=button`、链接这类元素，直接改用 `ego_script` 去点，不要把这一步推回给用户，也不要判定“无法完成”。
+2. **读一次 Ego 自带的帮助。** **公开网页上的只读查询先用第 7 节的模板，不用读帮助**；模板不够用时再读。其他任务先跑一个只做这件事的 `ego_script`：`console.log(await ego.helpers.help());`。TaskSpace、`handOff`、`claimTaskSpace`、`page.cdp` 等写法都以这份帮助为准，不要凭记忆猜。
+3. **工具拒绝不等于做不到。** `ego_click`、`ego_batch` 只能点 `type=button` 的按钮，只能填文本框。碰到列表项（`LI`）、`div role=button`、链接这类元素，直接改用 `ego_script` 去点，不要把这一步推回给用户，也不要判定“无法完成”。查询时填了条件，**必须点“查询”并等结果出来再读**；没点就读到的是旧数据，不能算“查不到”。
 
 ## 2. 隐私（任务涉及账户时必须遵守）
 
@@ -58,3 +58,46 @@
 5. `ego_script_start` 的 `request_id` 和 `webmail` 的 `--request-id` 在 Ego 那边跨会话保留：同一个 id 换了参数会报 `request ID already used with different parameters`，参数相同则只拿回上一次的结果。每个 id 都带上本次会话独有的后缀：后缀取 `date +%m%d-%H%M` 的输出（例如 `1209-1450`），原样接在 id 后面；同一个动作在本会话里做第二次时，再在后面加 `-2`、`-3`。不要写 `<unique>`、`<suffix>` 这类占位符，也不要用 `robotgo-mail-takeover-1` 这类往轮可能用过的名字。
 6. Ego 调用失败时先看原因：`ego_tabs` 看 `detail`，脚本看 `not_started_reason`（`webmail`、`ego-run` 的结果行里也有）。`cli_missing`：robotgo-mcp 找不到 Ego 程序（Ego 升级或换了位置），请用户重启 Windows 上的 robotgo-mcp，再用 `/mcp` 重连；`cli_start_failed`：程序在但启动不了，把原因报给用户；`verify_exit`、`verify_failed`：请用户确认 Ego 在运行。原因照抄给用户，不要自己猜；用户没让你做时，不要自己操作 Windows 桌面去启动程序。
 7. 整理出的文档、邮件主题和正文文件，都写在本会话的 scratchpad 目录（系统提示里给出的那个路径）：不要新增或修改仓库里的任何文件（包括 `README.md`），也不要写到 `/tmp`。系统提示里没有 scratchpad 路径时，不要去 `~/.claude/` 下面找或自己建目录（那里是 Claude Code 存会话记录的地方），改用 `$HOME/.cache/robotgo-agent/<后缀>/`：后缀和第 5 条 id 后缀用同一次 `date +%m%d-%H%M` 的输出，先 `mkdir -p`，Write 时写展开后的绝对路径；邮件发送成功、回执发出前用 `rm -r` 删掉这个目录，被权限检查拦下就在回执里写明路径，不要换写法。`webmail` 的 `--subject-file`、`--body-file`、`--attach` 直接用 scratchpad 里的绝对路径；附件在邮件里显示的名字就是文件名（`probe --attach` 也只写文件名），所以文件名要起成收件人看得懂的名字。
+
+## 7. 公开网页只读查询（找入口、填条件、读表格）
+
+只用于公开、未登录的页面。一般 3～4 个脚本做完：模板 A 找入口，模板 A 看查询页，模板 B 查询并读表。`p1` 换成 `ego_tabs` 返回的标签。
+
+**模板 A：打开页面，列出内嵌网页、控件和相关链接**
+
+```js
+const s = (await listTaskSpaces()).find(x => x.ownership === 'agent' && x.name.startsWith('RobotGo dedicated'));
+const p = (await useTaskSpace(s.id)).page('p1');
+await p.goto('<网址>', { waitUntil: 'load' });
+console.log(JSON.stringify(await p.evaluate(kw => ({
+  url: location.href,
+  frames: [...document.querySelectorAll('iframe')].map(f => f.src),
+  controls: [...document.querySelectorAll('input,select,textarea,button')]
+    .filter(e => e.type !== 'hidden' && e.type !== 'password')
+    .map(e => ({ tag: e.tagName, type: e.type, id: e.id, name: e.name, text: (e.innerText || e.value || '').trim().slice(0, 40) })),
+  links: [...document.querySelectorAll('a')].filter(a => a.innerText.includes(kw))
+    .map(a => ({ text: a.innerText.trim().slice(0, 60), href: a.href })).slice(0, 20),
+}), '<关键词>')));
+```
+
+**模板 B：填条件、点查询、只读表格**（前两行同模板 A，不再 `goto`）
+
+```js
+await p.fill('<开始条件的选择器>', '<值>');
+await p.fill('<结束条件的选择器>', '<值>');
+await p.click('<查询按钮的选择器>');
+await p.waitForTimeout(1500);
+await p.waitForLoadState('load', { timeout: 10000 });
+console.log(JSON.stringify(await p.evaluate(() => {
+  const rows = [...document.querySelectorAll('tr')].filter(r => !r.querySelector('tr'))
+    .map(r => [...r.cells].map(c => c.innerText.trim())).filter(r => r.some(Boolean));
+  return { url: location.href, total: rows.length, rows: rows.slice(0, 60), notes: document.body.innerText.slice(-600) };
+})));
+```
+
+1. 找到链接后，用模板 A 打开它的 `href`，不要点完链接马上读。
+2. `frames` 里有要查的内容时，用模板 A 直接打开那个地址；外层页面的选择器点不到内嵌网页里的按钮。
+3. 选择器照模板 A 列出的控件写：有 `id` 写 `#id`，有 `name` 写 `input[name="…"]`；`input` 类型的按钮写 `input[value="按钮文字"]`，`button` 写 `loc=role:button[name="按钮文字"]`。不要用 `iframe >> …`。
+4. 报“找不到元素”时，照报错改选择器后重跑；不用重新列工作区。
+5. 只输出需要的内容，不输出整页 `snapshot`。`total` 大于 60 时缩小查询条件再查。
+6. 停下来问用户之前，至少做过三件事：点过“查询”；用模板 A 打开过相关栏目；看过 `frames` 里的地址。
