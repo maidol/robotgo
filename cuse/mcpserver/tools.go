@@ -322,7 +322,7 @@ func batchSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"actions_json": map[string]any{
 			"type":        "string",
-			"description": `A JSON array of 1–20 action objects; the string starts with [ and ends with ]. For each item use "action" for the tool name (or goto_cell / paste_block) and include only its arguments. Clicks take "coordinate":[x,y], not x and y. key takes "text", not key; Enter is {"action":"key","text":"enter"}. wait takes seconds, not milliseconds. Example: [{"action":"left_click","coordinate":[500,300]},{"action":"key","text":"ctrl+a"},{"action":"type","text":"abc"},{"action":"key","text":"enter"},{"action":"wait","duration":1.5},{"action":"screenshot"}]. Screenshot or zoom must be last.`,
+			"description": `A JSON array of 1–20 action objects; the string starts with [ and ends with ]. For each item use "action" for the tool name (or goto_cell / paste_block) and include only its arguments. Clicks take "coordinate":[x,y], not x and y. key takes "text", not key; Enter is {"action":"key","text":"enter"}. wait takes seconds, not milliseconds. Scroll is {"action":"scroll","coordinate":[500,300],"scroll_direction":"down","scroll_amount":5}. Drag is {"action":"left_click_drag","start_coordinate":[100,200],"coordinate":[300,200]}, where coordinate is the end point. Example: [{"action":"left_click","coordinate":[500,300]},{"action":"key","text":"ctrl+a"},{"action":"type","text":"abc"},{"action":"key","text":"enter"},{"action":"wait","duration":1.5},{"action":"screenshot"}]. Screenshot or zoom must be last.`,
 		},
 	}, "actions_json")
 }

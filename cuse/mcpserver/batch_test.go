@@ -373,6 +373,28 @@ func TestBatchActionsJSONDescriptionExampleRuns(t *testing.T) {
 	}
 }
 
+func TestBatchActionsJSONDescriptionScrollAndDragRun(t *testing.T) {
+	desc := batchSchema()["properties"].(map[string]any)["actions_json"].(map[string]any)["description"].(string)
+	for _, tc := range []struct{ name, start, end string }{
+		{"scroll", "Scroll is ", ". Drag is "},
+		{"drag", "Drag is ", ", where coordinate is the end point."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			example, ok := extractBetween(desc, tc.start, tc.end)
+			if !ok {
+				t.Fatalf("description has no %s example: %q", tc.name, desc)
+			}
+			driver := &testDriver{}
+			m := newTestMCP(t, newTestExecutor(t, driver, &testGate{}))
+			defer m.cleanup()
+			result := callTool(t, m, "batch", map[string]any{"actions_json": "[" + example + "]"})
+			if result.IsError || driver.inputCalls == 0 {
+				t.Fatalf("example %s: error=%v inputs=%d content=%v", example, result.IsError, driver.inputCalls, result.Content)
+			}
+		})
+	}
+}
+
 type fakeTestDriver struct {
 	*testDriver
 	foregroundTitle string
