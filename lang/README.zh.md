@@ -711,9 +711,13 @@ touch "$stop_file"  # 紧急停止；删除该文件即可恢复
 - **非文本剪贴板保护**：支持 Windows、macOS（`osascript` + `pbpaste`）和 Linux（Wayland `wl-paste`、X11 `xclip`、WSL `powershell.exe`，以及 X11 `xsel` 保守退化；`tmux` 和 Termux 仅支持纯文本缓冲区）。若剪贴板当前仅含非文本内容（如截图、复制的文件，不含文本格式），`type` 会保持剪贴板不动，记录 `clipboard` 审计（`clipboard: "preserved"`、`fallback: "type"`、`reason: "non_text"`），并自动改道逐字输入（前置的 `--type-settle` 与受保护窗口检查照常生效）。剪贴板为空，或包含文本（含同时带文本和图片的富内容）时照常粘贴并恢复原文本；例外是在只装了 `xsel`、未装 `xclip` 的 X11 环境里，剪贴板为空也会改为逐字输入且审计原因记为 `non_text`，装上 `xclip` 即可准确区分。注意：macOS 和 Linux 目前仅通过单测和交叉编译验证，未在 macOS 真机或 Linux 真实剪贴板后端上实测。
 - **恢复失败审计**：粘贴前读剪贴板失败或粘贴后写回原文本失败时，审计日志会记录 `clipboard: "not restored"` 及 `reason`（`read_failed` 或 `restore_failed`）。写入后回读失败或内容不一致时，审计记录 `clipboard: "not restored"` 及 `reason`（`readback_failed`、`readback_non_text` 或 `readback_mismatch`），动作返回错误且不发送粘贴键。
 
-### `type` 焦点稳定延迟与控制字符
+### 稳定延迟与 `type` 控制字符
 
 - **焦点切换后稳定延迟（`--type-settle`）**：在可能切换焦点的动作（点击、拖拽、抬起鼠标、`key`、`hold_key`）之后紧跟 `type` 时，`robotgo-mcp` 会等待剩余的 `--type-settle` 时间窗（默认 `80ms`，设为 `0` 禁用）再执行输入。等待发生在受保护窗口检查之前，若焦点在等待期间切到受保护窗口，输入会被正常拦截。
+- **输入后截图稳定延迟（`--screenshot-settle`）**：`screenshot` 和 `zoom` 会等到距上一个输入动作（点击、拖拽、按下或抬起鼠标、按键、输入、粘贴、滚动）至少 `--screenshot-settle`（默认 `500ms`，设为 `0` 禁用）再拍，让窗口切换的结果能拍进画面。已经过去的时间算在内，包括同一个 `batch` 里的 `wait`；前面没有输入动作的截图立即拍，移动鼠标不算输入。服务不会检查窗口是否真的切换完，电脑较慢时把值调大，或者在截图前加 `wait`：
+  ```bash
+  robotgo-mcp --screenshot-settle 800ms
+  ```
 - **Windows 纯 Go 后端控制字符语义**：在 Windows 纯 Go 后端（`-tags win` / `-tags purego`）下，`Type` / `InputType` / `PostType` 会将 `\t` 作为 `VK_TAB`、将 `\n` / `\r` / `\r\n`（折叠为一次回车）作为 `VK_RETURN` 虚拟按键发送，随后等待 `pub.ControlKeySleep` 毫秒（默认 `80`，`<= 0` 时回退到 `pub.KeySleep`）。**注意**：由于 `\n` 现在会发送真实的回车键 `VK_RETURN`（而不再是 Unicode 字符事件），在单行输入框或「另存为」等对话框中执行 `type("x\n")` 会直接触发回车确认提交。
 
 ### HTTP 模式（远程）

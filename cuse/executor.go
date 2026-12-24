@@ -42,6 +42,8 @@ type Executor struct {
 	pasteThreshold    int
 	typeSettle        time.Duration
 	lastFocusActionAt time.Time // guarded by e.mu
+	screenshotSettle  time.Duration
+	lastInputAt       time.Time // guarded by e.mu
 	now               func() time.Time
 	wait              func(context.Context, time.Duration) error
 	closed            bool
@@ -53,6 +55,10 @@ const DefaultPasteThreshold = 20
 // DefaultTypeSettle is the minimum settle window between a focus-changing action
 // (click, drag, key press) and a subsequent type action.
 const DefaultTypeSettle = 80 * time.Millisecond
+
+// DefaultScreenshotSettle is the minimum settle window between an input action
+// and a subsequent screenshot or zoom, so a window switch shows in the image.
+const DefaultScreenshotSettle = 500 * time.Millisecond
 
 // pasteSettle is how long the pasted text stays on the clipboard before it is restored.
 const pasteSettle = 150 * time.Millisecond
@@ -79,6 +85,15 @@ func WithPasteThreshold(threshold int) Option {
 func WithTypeSettle(d time.Duration) Option {
 	return func(e *Executor) {
 		e.typeSettle = d
+	}
+}
+
+// WithScreenshotSettle sets the minimum settle window between an input action
+// and a subsequent screenshot or zoom. Zero disables the settle wait; negative
+// values are rejected by NewExecutor.
+func WithScreenshotSettle(d time.Duration) Option {
+	return func(e *Executor) {
+		e.screenshotSettle = d
 	}
 }
 
@@ -112,6 +127,7 @@ func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig, opts ...Option) (*Ex
 		protectedWindows: append([]string(nil), DefaultProtectedWindows...),
 		pasteThreshold:   DefaultPasteThreshold,
 		typeSettle:       DefaultTypeSettle,
+		screenshotSettle: DefaultScreenshotSettle,
 		now:              time.Now,
 		wait:             waitContext,
 	}
@@ -122,6 +138,9 @@ func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig, opts ...Option) (*Ex
 	}
 	if e.typeSettle < 0 {
 		return nil, errors.New("cuse: type settle must not be negative")
+	}
+	if e.screenshotSettle < 0 {
+		return nil, errors.New("cuse: screenshot settle must not be negative")
 	}
 	return e, nil
 }
@@ -167,8 +186,16 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 	if e.gate.Stopped() {
 		return failure(errors.New("cuse: execution stopped by gate"))
 	}
-	if (action.Name == "type" || action.Name == "paste_block") && e.typeSettle > 0 && !e.lastFocusActionAt.IsZero() {
-		if remain := e.typeSettle - e.now().Sub(e.lastFocusActionAt); remain > 0 {
+	var settle time.Duration
+	var since time.Time
+	switch action.Name {
+	case "type", "paste_block":
+		settle, since = e.typeSettle, e.lastFocusActionAt
+	case "screenshot", "zoom":
+		settle, since = e.screenshotSettle, e.lastInputAt
+	}
+	if settle > 0 && !since.IsZero() {
+		if remain := settle - e.now().Sub(since); remain > 0 {
 			if err := e.wait(ctx, remain); err != nil {
 				return failure(err)
 			}
@@ -208,6 +235,9 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 		return failure(err)
 	}
 	result, err := e.runAction(ctx, action)
+	if isFocusChangingAction(action.Name) || isOtherInputAction(action.Name) {
+		e.lastInputAt = e.now() // also after an error: part of the input may have been sent
+	}
 	if err != nil {
 		return failure(err)
 	}
@@ -224,6 +254,17 @@ func isFocusChangingAction(name string) bool {
 	switch name {
 	case "left_click", "right_click", "middle_click", "double_click", "triple_click",
 		"left_click_drag", "left_mouse_up", "key", "hold_key", "goto_cell":
+		return true
+	default:
+		return false
+	}
+}
+
+// isOtherInputAction reports input that isFocusChangingAction leaves out but that
+// can still change what a screenshot shows. Moving the mouse is not counted.
+func isOtherInputAction(name string) bool {
+	switch name {
+	case "left_mouse_down", "scroll", "type", "paste_block":
 		return true
 	default:
 		return false

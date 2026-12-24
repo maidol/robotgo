@@ -739,9 +739,13 @@ When typing long strings, typing key by key can be slow and subject to IME, auto
 - **Failure Safety**: Once clipboard write or paste is attempted, if the write fails, the post-write readback fails or differs, or paste keys fail, an error is returned and `type` does **not** fall back to character-by-character typing to prevent duplicate inputs.
 - **Disabling**: Set `--paste-threshold 0` to disable clipboard paste and type all text character-by-character.
 
-### Focus Settle and Control Keys in `type`
+### Settle Delays and Control Keys in `type`
 
 - **Focus-to-Type Settle (`--type-settle`)**: After a focus-changing action (clicks, drags, mouse-up, `key`, `hold_key`), `robotgo-mcp` waits for the remaining `--type-settle` window (default `80ms`, `0` disables) before executing a subsequent `type` action. The settle wait runs before the protected-window check so a window focus switch that lands during settle is still caught.
+- **Input-to-Screenshot Settle (`--screenshot-settle`)**: `screenshot` and `zoom` wait until at least `--screenshot-settle` (default `500ms`, `0` disables) has passed since the last input action (clicks, drags, mouse button down/up, keys, typing, pasting, scrolling), so that a window switch shows in the image. Time that has already passed counts, including a `wait` in the same `batch`; a screenshot with no input before it is taken at once, and moving the mouse does not count as input. The server does not check that the window has finished switching, so for a slower machine raise the value, or add a `wait` before the screenshot:
+  ```bash
+  robotgo-mcp --screenshot-settle 800ms
+  ```
 - **Windows Pure-Go Control Keys (`\t`, `\n`, `\r`, `\r\n`)**: On the Windows pure-Go backend (`-tags win` / `-tags purego`), `Type` / `InputType` / `PostType` dispatch `\t` as `VK_TAB` and `\n`, `\r`, or `\r\n` (folded into one Enter) as `VK_RETURN`, followed by `pub.ControlKeySleep` ms settle (default `80`, values `<= 0` fall back to `pub.KeySleep`). **Warning**: because `\n` now sends a real `VK_RETURN` keypress rather than a Unicode character event, `type("x\n")` in a single-line input or dialog (such as a Save As dialog) will press Enter and submit the dialog.
 
 ### Protected Windows Guard
