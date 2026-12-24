@@ -3,6 +3,9 @@
 import { rename, writeFile } from 'node:fs/promises';
 
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+// How a read names a button that has no ID; only a click takes it.
+const clickable = value => identifier(value) ||
+  (typeof value === 'string' && value.startsWith('button=') && value.length > 7 && [...value].length <= 79);
 const ok = values => values === undefined ? {status:'ok'} : {status:'ok', values};
 const denied = {status:'denied'};
 // Fixed codes only: never forward a browser error or page content.
@@ -129,14 +132,27 @@ async function pinnedDocument(page, url, within = direct) {
     return observed.url;
   };
   const same = async (within = direct) => await frameURL(within) === url;
+  // For use after an acknowledged click only: what the frame shows now, and
+  // whether that is a new document. One look, so a load cannot slip in between.
+  const afterClick = async () => {
+    const {key, url} = await frame(direct);
+    if (JSON.parse(key)[0] !== JSON.parse(first.key)[0]) throw new Error('document');
+    return {url, replaced:key !== first.key};
+  };
   if (typeof object?.objectId !== 'string' || !object.objectId || !await same(within)) throw new Error('document');
-  return {objectId:object.objectId, frameURL, same};
+  return {objectId:object.objectId, same, afterClick};
 }
 
 // This fixed function never evaluates caller code or constructs a selector from
 // caller input. IDs are discovered on the live page, not configured in advance.
 function operate({op, id, text, direction, url, observeClick}) {
   if (this !== document || window !== window.top || location.href !== url) return null;
+  // A text field's value is never used as a label: it may be private.
+  const label = el => (el.getAttribute('aria-label') || el.innerText ||
+    (el.tagName === 'INPUT' && el.type === 'button' ? el.value : '') || '').trim();
+  const name = el => 'button=' + label(el).replace(/\s+/g, ' ');
+  const buttons = () => [...document.querySelectorAll('button,input[type="button" i]')]
+    .filter(el => el.type === 'button' && el.getClientRects().length);
   if (op === 'read') {
     const found = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id],iframe,frame')];
     const isFrame = el => /^i?frame$/i.test(el.tagName);
@@ -147,24 +163,31 @@ function operate({op, id, text, direction, url, observeClick}) {
       const {width, height} = el.getBoundingClientRect();
       return width > 1 && height > 1 && getComputedStyle(el).visibility === 'visible';
     }).length;
+    // Buttons without an ID follow the controls with one, and only when their
+    // name is not empty, not too long and not shared with another button.
+    const names = buttons().map(name);
+    const unnamed = buttons().filter(el => !el.id && name(el).length > 7 && name(el).length <= 79 &&
+      names.filter(n => n === name(el)).length === 1);
     // The note comes before text so that output truncation cannot drop it.
     return {title: document.title.slice(0,120),
       ...(frames && {unread_frames: `${frames} embedded frame(s) on this page were not read; their content is missing from text and controls.`}),
       text: (document.body?.innerText ?? '').slice(0,1600),
-      controls: elements.filter(el => el.type !== 'password' && el.getClientRects().length).slice(0,12).map(el =>
-        [el.id.slice(0,128), el.tagName, (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0,72),
-          el.tagName === 'INPUT' || el.tagName === 'BUTTON' ? String(el.type).slice(0,16) : ''])};
+      controls: elements.filter(el => el.type !== 'password' && el.getClientRects().length).map(el =>
+        [el.id.slice(0,128), el.tagName, label(el).slice(0,72),
+          el.tagName === 'INPUT' || el.tagName === 'BUTTON' ? String(el.type).slice(0,16) : ''])
+        .concat(unnamed.map(el => [name(el), el.tagName, name(el).slice(7), 'button'])).slice(0,12)};
   }
   if (op === 'scroll') {
     window.scrollBy(0, direction === 'up' ? -600 : 600);
     return 'ok';
   }
-  const matches = [...document.querySelectorAll('[id]')].filter(el => el.id === id);
+  const matches = id.startsWith('button=') ? buttons().filter(el => name(el) === id) :
+    [...document.querySelectorAll('[id]')].filter(el => el.id === id);
   if (matches.length !== 1) return 'denied';
   const el = matches[0];
   if (!el.isConnected || el.ownerDocument !== document || !el.getClientRects().length || el.matches(':disabled')) return 'denied';
   if (op === 'click') {
-    if (!(el instanceof HTMLButtonElement) || el.type !== 'button') return 'denied';
+    if (!(el instanceof HTMLButtonElement || el instanceof HTMLInputElement) || el.type !== 'button') return 'denied';
     el.click();
     if (observeClick) {
       if (this !== document || window !== window.top) return 'outcome_unknown';
@@ -199,6 +222,8 @@ function chunks(data) {
   return values;
 }
 
+const sameOrigin = (a, b) => webURL(a) && new URL(a).origin === new URL(b).origin;
+
 function callDocument(page, doc, {op, id, text, direction, url, observeClick}) {
   return page.cdp('Runtime.callFunctionOn', {objectId:doc.objectId,
     functionDeclaration:operate.toString(), returnByValue:true,
@@ -210,9 +235,8 @@ function validBatch(actions) {
     if (!a || Object.getPrototypeOf(a) !== Object.prototype) return false;
     const keys = Object.keys(a).length;
     if (a.action === 'read') return keys === 1;
-    if (!identifier(a.element)) return false;
-    if (a.action === 'click') return keys === 2;
-    return a.action === 'fill' && keys === 3 && typeof a.text === 'string' && Buffer.byteLength(a.text) <= 2048;
+    if (a.action === 'click') return keys === 2 && clickable(a.element);
+    return a.action === 'fill' && identifier(a.element) && keys === 3 && typeof a.text === 'string' && Buffer.byteLength(a.text) <= 2048;
   });
 }
 
@@ -250,11 +274,21 @@ async function runBatch(p, noStop, page, doc, url, currentTab, isCurrent, claimW
         if (value?.status !== 'ok' || typeof value.url !== 'string') return failure();
         mark('verify');
         const tab = await currentTab();
-        if (!tab || await doc.frameURL() !== value.url) return failure();
+        if (!tab) return failure();
+        // The page acknowledged the click, then loaded a new document, as a
+        // search form does. The click is done; the rest must not run there.
+        const seen = await doc.afterClick();
+        if (seen.replaced) {
+          if (!sameOrigin(seen.url, url) || !sameOrigin(tab.url, url)) return failure();
+          completed++;
+          return completed === p.actions.length ? receipt('ok', undefined, 'route_changed') :
+            receipt('denied', 'not_started', 'route_changed');
+        }
+        if (seen.url !== value.url) return failure();
         if (value.url !== url) {
           // The Ego registry may still report the old URL. Never reuse the
           // remaining actions after the bound document reports a new route.
-          if (!webURL(value.url) || new URL(value.url).origin !== new URL(url).origin ||
+          if (!sameOrigin(value.url, url) ||
               (tab.url !== url && tab.url !== value.url)) return failure();
           completed++;
           return completed === p.actions.length ? receipt('ok', undefined, 'route_changed') :
@@ -401,7 +435,7 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark 
       return ok();
     }
     if (!['read','click','fill','scroll','batch'].includes(p.op)) return denied;
-    if ((p.op === 'click' || p.op === 'fill') && !identifier(p.element)) return denied;
+    if (p.op === 'click' && !clickable(p.element) || p.op === 'fill' && !identifier(p.element)) return denied;
     let doc;
     mark('pin_document');
     try { doc = await pinnedDocument(page, tab.url, budget(busyMs)); }
@@ -419,6 +453,12 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark 
     const value = reply?.result?.value;
     if (value === 'denied') return refuse('element_unavailable');
     mark('verify');
+    if (p.op === 'click' && value === 'ok') {
+      const after = await currentTab(), seen = after && await doc.afterClick();
+      if (!seen) return unknown;
+      return (seen.replaced ? sameOrigin(seen.url, tab.url) && sameOrigin(after.url, tab.url) :
+        seen.url === tab.url && after.url === tab.url) ? ok() : unknown;
+    }
     if (!await isCurrent() || !await doc.same()) return actionStarted ? unknown : refuse('page_changed');
     if (p.op === 'read' && value && typeof value === 'object') return ok(chunks(JSON.stringify(value)));
     return value === 'ok' ? ok() : actionStarted ? unknown : denied;

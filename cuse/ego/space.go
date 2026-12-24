@@ -21,8 +21,10 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -119,7 +121,7 @@ func Hint(status, reason string) string {
 	}
 	switch reason {
 	case "arguments":
-		return "The arguments are invalid. Nothing was sent, and this is not a permission refusal: correct them and call again. ego_batch takes 1 to 12 actions, only these three: fill (element, text), click (element) and read (no other fields)."
+		return "The arguments are invalid. Nothing was sent, and this is not a permission refusal: correct them and call again. ego_batch takes 1 to 12 actions, only these three: fill (element, text), click (element) and read (no other fields). element is a control name copied exactly from the first column of ego_read, never a CSS selector; a button without an ID is named button=<label>."
 	case "write_locked":
 		return "An earlier write is unconfirmed. Reads still work. Check the page and do not repeat that write. To write again, the user can close this Space in Ego, then call ego_tabs for a new temporary Space."
 	case "boot_changed":
@@ -141,7 +143,7 @@ func Hint(status, reason string) string {
 	case "page_busy":
 		return "The page is running a script and is not responding. Nothing was sent. Wait a few seconds and call again; ego_tabs still works."
 	case "element_unavailable":
-		return "Call ego_read for current control IDs, except on a signed-in page, where read must not be used; only visible, enabled controls work: fill needs a textarea or a text/search input (no line breaks in an input), click needs a button of type button."
+		return "Call ego_read for current control IDs, except on a signed-in page, where read must not be used; only visible, enabled controls work: fill needs a textarea or a text/search input (no line breaks in an input), click needs a button of type button, by ID or, if it has no ID, as button=<label> with a label only one button has."
 	case "browser_or_guard":
 		return "Unclassified browser failure; this does not by itself mean a guard blocked the call."
 	case "timeout":
@@ -680,6 +682,14 @@ func (s *DedicatedSpace) Call(parent context.Context, r SpaceRequest) SpaceResul
 
 var spaceTabLabel = regexp.MustCompile(`^p[1-9][0-9]{0,14}$`)
 
+// validButtonLabel accepts button=<label>, how ego_read names a button that has
+// no DOM ID. The page compares the label as text; it never becomes a selector.
+func validButtonLabel(id string) bool {
+	label, ok := strings.CutPrefix(id, "button=")
+	return ok && label != "" && utf8.ValidString(label) && utf8.RuneCountInString(label) <= 72 &&
+		strings.TrimSpace(label) == label && !strings.ContainsFunc(label, unicode.IsControl)
+}
+
 func validSpaceRequest(r SpaceRequest) (write, ok bool) {
 	if r.Op == "tabs" || r.Op == "new_tab" {
 		return r.Op == "new_tab", r.Tab == "" && r.URL == "" && r.ID == "" && r.Text == "" && r.Direction == ""
@@ -694,7 +704,7 @@ func validSpaceRequest(r SpaceRequest) (write, ok bool) {
 		u, err := url.Parse(r.URL)
 		return true, err == nil && len(r.URL) <= 2048 && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil && r.ID == "" && r.Text == "" && r.Direction == ""
 	case "click", "fill":
-		return true, bridgeIdentifier.MatchString(r.ID) && len(r.Text) <= 2048 && utf8.ValidString(r.Text) && (r.Op == "fill" || r.Text == "") && r.URL == "" && r.Direction == ""
+		return true, (bridgeIdentifier.MatchString(r.ID) || r.Op == "click" && validButtonLabel(r.ID)) && len(r.Text) <= 2048 && utf8.ValidString(r.Text) && (r.Op == "fill" || r.Text == "") && r.URL == "" && r.Direction == ""
 	case "scroll":
 		return true, (r.Direction == "up" || r.Direction == "down") && r.URL == "" && r.ID == "" && r.Text == ""
 	default:

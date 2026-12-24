@@ -174,12 +174,12 @@ const changed = {status:'denied', completed:1, step_state:'not_started', stop_re
 const unknown = {status:'outcome_unknown', completed:0, step_state:'unknown', reads:[]};
 
 for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch', 'normal',
-  'reload-same-url', 'new-document', 'new-target', 'new-space', 'cross-origin', 'third-tab-url',
+  'reload-same-url', 'reload-last', 'new-document', 'new-document-cross-origin', 'new-frame', 'new-target', 'new-space', 'cross-origin', 'third-tab-url',
   'cdp-mismatch', 'no-ack', 'replaced-document', 'fill-textarea', 'fill-text', 'fill-search', 'single-click']) {
   const fill = mode.startsWith('fill-');
   const location = {href:initial};
   const window = {}; window.top = window;
-  let document, loader = 'loader', clicks = 0, tabChecks = 0, target = 'target', owner = 'agent';
+  let document, loader = 'loader', frameID = 'frame', clicks = 0, tabChecks = 0, target = 'target', owner = 'agent';
   let tabURL = initial, frameURL = initial;
   const dispatched = [];
   const change = url => { location.href = frameURL = tabURL = url; };
@@ -194,8 +194,10 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
       if (mode === 'normal' || mode === 'single-click') return;
       change(mode === 'pushState' ? new URL('/done?fixture=1', initial).href : initial+'#done');
       if (mode === 'stale-tab') tabURL = initial;
-      if (mode === 'reload-same-url') { change(initial); loader = 'other'; }
-      if (mode === 'new-document') loader = 'other';
+      if (mode === 'reload-same-url' || mode === 'reload-last') { change(initial); loader = 'other'; }
+      if (mode.startsWith('new-document')) loader = 'other';
+      if (mode === 'new-document-cross-origin') change('https://other.test/');
+      if (mode === 'new-frame') { frameID = 'other'; loader = 'other'; }
       if (mode === 'new-target') target = 'other';
       if (mode === 'new-space') owner = 'other';
       if (mode === 'cross-origin') change('https://other.test/');
@@ -243,7 +245,7 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
     if (method === 'Page.getFrameTree') {
       const u = new URL(frameURL), urlFragment = u.hash;
       u.hash = '';
-      return {frameTree:{frame:{id:'frame',loaderId:loader,url:u.href,urlFragment}}};
+      return {frameTree:{frame:{id:frameID,loaderId:loader,url:u.href,urlFragment}}};
     }
     if (method === 'DOM.getDocument') return {root:{nodeType:9,backendNodeId:1}};
     if (method === 'DOM.resolveNode') return {object:{objectId:'pinned'}};
@@ -261,12 +263,18 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
     return [{label:'p1',targetId:target,url:tabURL,page}];
   }});
   const packet = {nonce,spaceId:3,tab:'p1',stopPath:'fixture'};
-  if (mode === 'single-click') {
-    assert.deepEqual(await runSpace({...packet,op:'click',element:'apply'}, async () => {}), {status:'ok'});
-    assert.equal(clicks, 1);
-    continue;
+  if (!fill && mode !== 'before-dispatch') {
+    // The same click on its own: done, or done and the page reloaded, else unconfirmed.
+    const single = await runSpace({...packet,op:'click',element:'apply'}, async () => {});
+    const done = ['normal','single-click','reload-same-url','reload-last','new-document'].includes(mode);
+    assert.deepEqual(single, {status:done ? 'ok' : 'outcome_unknown'}, mode+' single');
+    assert.equal(clicks, 1, mode+' single');
+    if (mode === 'single-click') continue;
+    change(initial);
+    [document, loader, frameID, target, owner, clicks, tabChecks] = [pinned, 'loader', 'frame', 'target', 'agent', 0, 0];
+    dispatched.length = 0;
   }
-  const actions = mode === 'last' ? [click] : fill ? [input,read] : [click,read];
+  const actions = ['last','reload-last'].includes(mode) ? [click] : fill ? [input,read] : [click,read];
   const result = await runSpace({...packet,op:'batch',actions}, async () => {});
   assert.equal(result.status, 'ok', mode+' transport');
   const receipt = JSON.parse(Object.values(result.values).join(''));
@@ -287,7 +295,8 @@ for (const mode of ['hash', 'pushState', 'stale-tab', 'last', 'before-dispatch',
       assert.equal(receipt.reads[0].data.text, 'state=fixture updates=1', mode+' application state');
     }
   } else {
-    const expected = ['hash','pushState','stale-tab'].includes(mode) ? changed : mode === 'last' ?
+    const expected = ['hash','pushState','stale-tab','reload-same-url','new-document'].includes(mode) ? changed :
+      ['last','reload-last'].includes(mode) ?
       {status:'ok',completed:1,stop_reason:'route_changed',reads:[]} : unknown;
     assert.deepEqual(receipt, expected, mode);
     assert.deepEqual(dispatched, ['click'], mode);
@@ -337,7 +346,7 @@ for (const [fault,status,completed,state,expected] of [
   ['ok','ok',3,undefined,['read','click','read']],
   ['STOP','denied',1,'not_started',['read']],
   ['denied','denied',1,'denied',['read','click']],
-  ['changed','outcome_unknown',1,'unknown',['read','click']],
+  ['changed','denied',2,'not_started',['read','click']],
   ['error','outcome_unknown',1,'unknown',['read','click']],
 ]) {
   mode = fault; loader = 1; calls = [];

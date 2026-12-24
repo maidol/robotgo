@@ -37,7 +37,7 @@ func TestDedicatedEgoArgumentsHint(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
 	RegisterEgoSpace(t.Context(), server, &ego.DedicatedSpace{})
 	client := connectEgoServer(t, server)
-	const want = `{"hint":"The arguments are invalid. Nothing was sent, and this is not a permission refusal: correct them and call again. ego_batch takes 1 to 12 actions, only these three: fill (element, text), click (element) and read (no other fields).","reason":"arguments","status":"denied"}`
+	const want = `{"hint":"The arguments are invalid. Nothing was sent, and this is not a permission refusal: correct them and call again. ego_batch takes 1 to 12 actions, only these three: fill (element, text), click (element) and read (no other fields). element is a control name copied exactly from the first column of ego_read, never a CSS selector; a button without an ID is named button=\u003clabel\u003e.","reason":"arguments","status":"denied"}`
 	for _, actions := range []string{
 		`[{"action":"press","element":"q","key":"ENTER"}]`, // unknown field
 		`[{"action":"press","element":"q"}]`,               // unknown action
