@@ -353,6 +353,26 @@ func TestBatchActionsJSONRejectsInvalidInputBeforeExecution(t *testing.T) {
 	}
 }
 
+// Models copy the example in the actions_json description, so it must run as written.
+func TestBatchActionsJSONDescriptionExampleRuns(t *testing.T) {
+	driver := &testDriver{}
+	m := newTestMCP(t, newTestExecutor(t, driver, &testGate{}))
+	defer m.cleanup()
+
+	desc := batchSchema()["properties"].(map[string]any)["actions_json"].(map[string]any)["description"].(string)
+	example, ok := extractBetween(desc, "Example: ", " Screenshot or zoom must be last.")
+	if !ok {
+		t.Fatalf("description has no example: %q", desc)
+	}
+	result := callTool(t, m, "batch", map[string]any{"actions_json": strings.TrimSuffix(example, ".")})
+	if result.IsError || len(result.Content) != 7 {
+		t.Fatalf("example failed: error=%v content=%v", result.IsError, result.Content)
+	}
+	if _, ok := result.Content[6].(*mcp.ImageContent); !ok || driver.keyTaps != 2 {
+		t.Fatalf("want a final screenshot and 2 key presses, got %T and %d", result.Content[6], driver.keyTaps)
+	}
+}
+
 type fakeTestDriver struct {
 	*testDriver
 	foregroundTitle string
