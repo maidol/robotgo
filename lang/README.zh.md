@@ -806,7 +806,7 @@ header 中的 `${ROBOTGO_MCP_TOKEN}` 展开按 Claude Code 文档里的 `${VAR}`
 在同一个已登录的 Windows 账户下运行 Ego Lite 和 RobotGo。服务器从 `PATH` 查找原生 `ego-browser.exe`；也可用 `ROBOTGO_EGO_CLI` 指定可信程序的实际绝对路径。启动 RobotGo 或列出 MCP 工具都不会拉起 Ego Lite。首个通过检查的 `ego_*` 调用才运行 Ego CLI，按需拉起 Ego Lite；首次使用时创建专用 Space，同一次 Windows 开机内再次使用时核对原 Space 后复用。不需要手填 Space ID、标签页、网址或控件，也不需要授权文件。继续沿用原有的 Bearer token、STOP 和审计设置；`--ego` 不可与 `--dry-run` 同用。
 
 - `ego_tabs` 列出标签页。页面操作只支持 Ego 的原生标签 `tab: "p1"`。用 `ego_open` 传入 `tab` 和 HTTP(S) `url`，在默认新标签页中加载网页；它不会覆盖已有网页。要切换网页，用接收相同字段的 `ego_navigate`。不提供关闭工具：实测版本的 Ego Lite 在关闭最后一个标签页后会移除专用 Space，导致无法复用。
-- `ego_read` 和 `ego_screenshot` 接收 `tab`；读取返回有限长度的页面文字和可见控件，格式为 `[id, 标签名, 文字, type]`，输入框和按钮带 `type`。`ego_scroll` 接收 `tab` 和 `direction`（`up` 或 `down`）。
+- `ego_read` 和 `ego_screenshot` 接收 `tab`；读取返回有限长度的页面文字和可见控件，格式为 `[id, 标签名, 文字, type]`，输入框和按钮带 `type`。页面含有可见的内嵌网页（`iframe` 或 `frame`）时，读取结果（包括 `ego_batch` 里的读取）会多一个 `unread_frames`，例如 `"unread_frames":"1 embedded frame(s) on this page were not read; their content is missing from text and controls."`，表示这些内嵌网页没有读取；更里层嵌套的不计数。`ego_scroll` 接收 `tab` 和 `direction`（`up` 或 `down`）。
 - `ego_click` 接收 `tab` 和 `element`（当前页面中 `type=button` 按钮的 DOM ID）；`ego_fill` 还接收 `text`（最多 2,048 个 UTF-8 字节），只支持 textarea 和 `text`/`search` 输入框；含换行的文本只能填 textarea。不开放任意脚本、选择器、原始 CDP 或其他 Space。页面自己的事件处理可能有副作用；外发或提交前必须先由用户确认。
 
 原生脚本的输出和产物只保存在内存里，任务结束后默认保留 30 分钟，服务重启即丢。`--ego-script-result-ttl` 可改这个时间（1m～24h，Go 时长写法，需同时开 `--ego-script`），状态返回里的 `result_expires_at` 是每个任务的到期时间。超过 30 分钟的部分，产物只是尽力保留：已存产物会挡住新任务时，从最早的结果开始丢产物，`stdout`、`stderr` 保留，状态里带 `artifacts_evicted: true`。

@@ -138,8 +138,19 @@ async function pinnedDocument(page, url, within = direct) {
 function operate({op, id, text, direction, url, observeClick}) {
   if (this !== document || window !== window.top || location.href !== url) return null;
   if (op === 'read') {
-    const elements = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id]')];
-    return {title: document.title.slice(0,120), text: (document.body?.innerText ?? '').slice(0,1600),
+    const found = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id],iframe,frame')];
+    const isFrame = el => /^i?frame$/i.test(el.tagName);
+    const elements = found.filter(el => !isFrame(el));
+    // Only say that visible frames were skipped: never read them or give their
+    // address. Hidden and one-pixel frames are mostly trackers.
+    const frames = found.filter(isFrame).filter(el => {
+      const {width, height} = el.getBoundingClientRect();
+      return width > 1 && height > 1 && getComputedStyle(el).visibility === 'visible';
+    }).length;
+    // The note comes before text so that output truncation cannot drop it.
+    return {title: document.title.slice(0,120),
+      ...(frames && {unread_frames: `${frames} embedded frame(s) on this page were not read; their content is missing from text and controls.`}),
+      text: (document.body?.innerText ?? '').slice(0,1600),
       controls: elements.filter(el => el.type !== 'password' && el.getClientRects().length).slice(0,12).map(el =>
         [el.id.slice(0,128), el.tagName, (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0,72),
           el.tagName === 'INPUT' || el.tagName === 'BUTTON' ? String(el.type).slice(0,16) : ''])};
