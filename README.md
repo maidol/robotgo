@@ -768,6 +768,8 @@ By default, `robotgo-mcp` protects against accidental keystrokes into windows ho
   ```
 Non-keyboard actions (`left_click`, `mouse_move`, `scroll`, etc.) are never blocked, allowing the agent to click target application windows to bring them into focus before typing. If the platform cannot determine the window title (empty string), the action is allowed and an audit record with `focus: unknown` is recorded.
 
+The guard only covers windows on the list. Keys sent while any other window has focus go to that window, so before typing in another window, click it or its taskbar button and check in a screenshot that it is in front.
+
 ### HTTP mode (remote)
 
 HTTP mode listens on loopback only. `--transport` defaults to `stdio`; use `--transport http` to enable HTTP. `--addr` overrides `ROBOTGO_MCP_ADDR`, which defaults to `127.0.0.1:7788`. Non-loopback addresses are rejected. `ROBOTGO_MCP_TOKEN` must be set to at least 32 bytes in the server process environment; there is no token command-line flag, and the token is not logged.
