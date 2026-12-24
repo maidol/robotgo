@@ -118,6 +118,8 @@ func Hint(status, reason string) string {
 		return "The write may or may not have happened. Do not repeat it. Further writes stay locked; reads still work."
 	}
 	switch reason {
+	case "arguments":
+		return "The arguments are invalid. Nothing was sent, and this is not a permission refusal: correct them and call again. ego_batch takes 1 to 12 actions, only these three: fill (element, text), click (element) and read (no other fields)."
 	case "write_locked":
 		return "An earlier write is unconfirmed. Reads still work. Check the page and do not repeat that write. To write again, the user can close this Space in Ego, then call ego_tabs for a new temporary Space."
 	case "boot_changed":

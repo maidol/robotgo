@@ -195,6 +195,7 @@ func TestHintText(t *testing.T) {
 		{"denied", "timeout", "The call ran out of time. You may call it again."},
 		{"denied", "space_replaced_retry", "A replacement temporary Space was created. Call ego_tabs again; if that also fails, stop and check Ego."},
 		{"denied", "guard", ""},
+		{"denied", "arguments", "The arguments are invalid. Nothing was sent, and this is not a permission refusal: correct them and call again. ego_batch takes 1 to 12 actions, only these three: fill (element, text), click (element) and read (no other fields)."},
 		{"denied", "space_unavailable", ""},
 		{"ok", "", ""},
 	} {
