@@ -718,6 +718,10 @@ touch "$stop_file"  # 紧急停止；删除该文件即可恢复
   ```bash
   robotgo-mcp --screenshot-settle 800ms
   ```
+- **点击之间的稳定延迟（`--click-settle`）**：点击（左键、右键、中键、双击、三击）或拖拽会等到距上一次点击至少 `--click-settle`（默认 `300ms`，设为 `0` 禁用）再发出，因为下拉框还在关闭时发出的点击会丢失。已经过去的时间算在内，包括同一个 `batch` 里的 `wait`；第一次点击立即发出，双击、三击内部的间隔不变。服务不会检查点的是不是下拉框，电脑较慢时把值调大：
+  ```bash
+  robotgo-mcp --click-settle 500ms
+  ```
 - **Windows 纯 Go 后端控制字符语义**：在 Windows 纯 Go 后端（`-tags win` / `-tags purego`）下，`Type` / `InputType` / `PostType` 会将 `\t` 作为 `VK_TAB`、将 `\n` / `\r` / `\r\n`（折叠为一次回车）作为 `VK_RETURN` 虚拟按键发送，随后等待 `pub.ControlKeySleep` 毫秒（默认 `80`，`<= 0` 时回退到 `pub.KeySleep`）。**注意**：由于 `\n` 现在会发送真实的回车键 `VK_RETURN`（而不再是 Unicode 字符事件），在单行输入框或「另存为」等对话框中执行 `type("x\n")` 会直接触发回车确认提交。
 
 ### HTTP 模式（远程）

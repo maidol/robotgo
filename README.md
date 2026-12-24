@@ -746,6 +746,10 @@ When typing long strings, typing key by key can be slow and subject to IME, auto
   ```bash
   robotgo-mcp --screenshot-settle 800ms
   ```
+- **Click-to-Click Settle (`--click-settle`)**: A click (left, right, middle, double or triple) or a drag waits until at least `--click-settle` (default `300ms`, `0` disables) has passed since the last click, because a click sent while a dropdown is still closing is lost. Time that has already passed counts, including a `wait` in the same `batch`; the first click is sent at once, and the pauses inside a double or triple click do not change. The server does not check whether the click was on a dropdown, so for a slower machine raise the value:
+  ```bash
+  robotgo-mcp --click-settle 500ms
+  ```
 - **Windows Pure-Go Control Keys (`\t`, `\n`, `\r`, `\r\n`)**: On the Windows pure-Go backend (`-tags win` / `-tags purego`), `Type` / `InputType` / `PostType` dispatch `\t` as `VK_TAB` and `\n`, `\r`, or `\r\n` (folded into one Enter) as `VK_RETURN`, followed by `pub.ControlKeySleep` ms settle (default `80`, values `<= 0` fall back to `pub.KeySleep`). **Warning**: because `\n` now sends a real `VK_RETURN` keypress rather than a Unicode character event, `type("x\n")` in a single-line input or dialog (such as a Save As dialog) will press Enter and submit the dialog.
 
 ### Protected Windows Guard

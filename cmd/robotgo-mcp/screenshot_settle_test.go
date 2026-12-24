@@ -27,7 +27,7 @@ import (
 func TestScreenshotSettleFlag(t *testing.T) {
 	deps := startupTestDeps(func(cuse.Driver) error { return nil })
 	var got time.Duration
-	deps.NewExecutor = func(d cuse.Driver, g cuse.Gate, cfg cuse.ScaleConfig, _ []string, _ int, _, screenshotSettle time.Duration) (commandExecutor, error) {
+	deps.NewExecutor = func(d cuse.Driver, g cuse.Gate, cfg cuse.ScaleConfig, _ []string, _ int, _, screenshotSettle, _ time.Duration) (commandExecutor, error) {
 		got = screenshotSettle
 		return cuse.NewExecutor(d, g, cfg)
 	}

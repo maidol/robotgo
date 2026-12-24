@@ -103,8 +103,9 @@ func TestTypeSettleRemainingBudgetOnly(t *testing.T) {
 		t.Fatalf("waits = %v, want [50ms]", *waits)
 	}
 
-	// Click again, advance 100ms (> 80ms) -> 0 wait.
+	// Click again (past the click settle), advance 100ms (> 80ms) -> 0 wait.
 	*waits = nil
+	*now = now.Add(DefaultClickSettle)
 	res = e.Execute(context.Background(), []Action{{Name: "left_click", Coordinate: point(10, 10)}})
 	if res[0].Err != nil {
 		t.Fatalf("second click failed: %v", res[0].Err)
@@ -266,7 +267,7 @@ func TestProtectedWindowRefusesTypeWithNewlineAndTab(t *testing.T) {
 func TestTypeSettleConcurrentExecuteRaceFree(t *testing.T) {
 	d := newFakeDriver()
 	g := &fakeGate{}
-	e, err := NewExecutor(d, g, ScaleConfig{}, WithTypeSettle(time.Millisecond))
+	e, err := NewExecutor(d, g, ScaleConfig{}, WithTypeSettle(time.Millisecond), WithClickSettle(time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}

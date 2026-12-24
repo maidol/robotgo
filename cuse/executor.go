@@ -44,6 +44,8 @@ type Executor struct {
 	lastFocusActionAt time.Time // guarded by e.mu
 	screenshotSettle  time.Duration
 	lastInputAt       time.Time // guarded by e.mu
+	clickSettle       time.Duration
+	lastClickAt       time.Time // guarded by e.mu
 	now               func() time.Time
 	wait              func(context.Context, time.Duration) error
 	closed            bool
@@ -59,6 +61,10 @@ const DefaultTypeSettle = 80 * time.Millisecond
 // DefaultScreenshotSettle is the minimum settle window between an input action
 // and a subsequent screenshot or zoom, so a window switch shows in the image.
 const DefaultScreenshotSettle = 500 * time.Millisecond
+
+// DefaultClickSettle is the minimum settle window between a click and the next
+// click or drag. A click sent while a dropdown is still closing is lost.
+const DefaultClickSettle = 300 * time.Millisecond
 
 // pasteSettle is how long the pasted text stays on the clipboard before it is restored.
 const pasteSettle = 150 * time.Millisecond
@@ -97,6 +103,15 @@ func WithScreenshotSettle(d time.Duration) Option {
 	}
 }
 
+// WithClickSettle sets the minimum settle window between a click and the next
+// click or drag. Zero disables the settle wait; negative values are rejected by
+// NewExecutor.
+func WithClickSettle(d time.Duration) Option {
+	return func(e *Executor) {
+		e.clickSettle = d
+	}
+}
+
 // WithProtectedWindows configures the window title substrings that block keyboard actions.
 // If windows is empty (non-nil empty slice), the protected window guard is disabled.
 func WithProtectedWindows(windows []string) Option {
@@ -128,6 +143,7 @@ func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig, opts ...Option) (*Ex
 		pasteThreshold:   DefaultPasteThreshold,
 		typeSettle:       DefaultTypeSettle,
 		screenshotSettle: DefaultScreenshotSettle,
+		clickSettle:      DefaultClickSettle,
 		now:              time.Now,
 		wait:             waitContext,
 	}
@@ -141,6 +157,9 @@ func NewExecutor(driver Driver, gate Gate, cfg ScaleConfig, opts ...Option) (*Ex
 	}
 	if e.screenshotSettle < 0 {
 		return nil, errors.New("cuse: screenshot settle must not be negative")
+	}
+	if e.clickSettle < 0 {
+		return nil, errors.New("cuse: click settle must not be negative")
 	}
 	return e, nil
 }
@@ -193,6 +212,8 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 		settle, since = e.typeSettle, e.lastFocusActionAt
 	case "screenshot", "zoom":
 		settle, since = e.screenshotSettle, e.lastInputAt
+	case "left_click", "right_click", "middle_click", "double_click", "triple_click", "left_click_drag":
+		settle, since = e.clickSettle, e.lastClickAt
 	}
 	if settle > 0 && !since.IsZero() {
 		if remain := settle - e.now().Sub(since); remain > 0 {
@@ -238,6 +259,9 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 	if isFocusChangingAction(action.Name) || isOtherInputAction(action.Name) {
 		e.lastInputAt = e.now() // also after an error: part of the input may have been sent
 	}
+	if isClickAction(action.Name) {
+		e.lastClickAt = e.now() // also after an error, as above
+	}
 	if err != nil {
 		return failure(err)
 	}
@@ -254,6 +278,15 @@ func isFocusChangingAction(name string) bool {
 	switch name {
 	case "left_click", "right_click", "middle_click", "double_click", "triple_click",
 		"left_click_drag", "left_mouse_up", "key", "hold_key", "goto_cell":
+		return true
+	default:
+		return false
+	}
+}
+
+func isClickAction(name string) bool {
+	switch name {
+	case "left_click", "right_click", "middle_click", "double_click", "triple_click":
 		return true
 	default:
 		return false

@@ -52,7 +52,7 @@ type Dependencies struct {
 	SelfCheck      func(cuse.Driver) error
 	OpenAudit      func(string) (io.WriteCloser, error)
 	NewGuard       func(guard.Config) (cuse.Gate, error)
-	NewExecutor    func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string, int, time.Duration, time.Duration) (commandExecutor, error)
+	NewExecutor    func(cuse.Driver, cuse.Gate, cuse.ScaleConfig, []string, int, time.Duration, time.Duration, time.Duration) (commandExecutor, error)
 	NewServer      func(context.Context, mcpserver.Executor) *mcp.Server
 	RunServer      func(context.Context, *mcp.Server, io.Reader, io.Writer) error
 	ListenLoopback func(string) (net.Listener, error)
@@ -74,6 +74,7 @@ type config struct {
 	pasteThreshold    int
 	typeSettle        time.Duration
 	screenshotSettle  time.Duration
+	clickSettle       time.Duration
 	egoAuto           bool
 	egoScript         bool
 	initScriptJournal bool
@@ -139,7 +140,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps Dependen
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	executor, err := deps.NewExecutor(driver, gate, cuse.ScaleConfig{MaxLongEdge: cfg.maxLongEdge, MaxPixels: 1920 * 1080}, cfg.protectedWindows, cfg.pasteThreshold, cfg.typeSettle, cfg.screenshotSettle)
+	executor, err := deps.NewExecutor(driver, gate, cuse.ScaleConfig{MaxLongEdge: cfg.maxLongEdge, MaxPixels: 1920 * 1080}, cfg.protectedWindows, cfg.pasteThreshold, cfg.typeSettle, cfg.screenshotSettle, cfg.clickSettle)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -228,12 +229,13 @@ func completeDependencies(deps Dependencies) Dependencies {
 		deps.NewGuard = func(cfg guard.Config) (cuse.Gate, error) { return guard.New(cfg) }
 	}
 	if deps.NewExecutor == nil {
-		deps.NewExecutor = func(driver cuse.Driver, gate cuse.Gate, cfg cuse.ScaleConfig, protectedWindows []string, pasteThreshold int, typeSettle, screenshotSettle time.Duration) (commandExecutor, error) {
+		deps.NewExecutor = func(driver cuse.Driver, gate cuse.Gate, cfg cuse.ScaleConfig, protectedWindows []string, pasteThreshold int, typeSettle, screenshotSettle, clickSettle time.Duration) (commandExecutor, error) {
 			return cuse.NewExecutor(driver, gate, cfg,
 				cuse.WithProtectedWindows(protectedWindows),
 				cuse.WithPasteThreshold(pasteThreshold),
 				cuse.WithTypeSettle(typeSettle),
 				cuse.WithScreenshotSettle(screenshotSettle),
+				cuse.WithClickSettle(clickSettle),
 			)
 		}
 	}
@@ -267,6 +269,7 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 		pasteThreshold:   cuse.DefaultPasteThreshold,
 		typeSettle:       cuse.DefaultTypeSettle,
 		screenshotSettle: cuse.DefaultScreenshotSettle,
+		clickSettle:      cuse.DefaultClickSettle,
 	}
 	var protectedWindowsFlag string
 	flags := flag.NewFlagSet("robotgo-mcp", flag.ContinueOnError)
@@ -285,6 +288,7 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	flags.IntVar(&cfg.pasteThreshold, "paste-threshold", cfg.pasteThreshold, "type text longer than this many characters is pasted via the clipboard (0 disables)")
 	flags.DurationVar(&cfg.typeSettle, "type-settle", cfg.typeSettle, "minimum settle delay after focus-changing actions before type (0 disables)")
 	flags.DurationVar(&cfg.screenshotSettle, "screenshot-settle", cfg.screenshotSettle, "minimum settle delay after input actions before screenshot or zoom (0 disables)")
+	flags.DurationVar(&cfg.clickSettle, "click-settle", cfg.clickSettle, "minimum settle delay between a click and the next click or drag (0 disables)")
 	if err := flags.Parse(args); err != nil {
 		return config{}, fmt.Errorf("robotgo-mcp: %w", err)
 	}
@@ -323,6 +327,9 @@ func parseConfig(args []string, deps Dependencies) (config, error) {
 	}
 	if cfg.screenshotSettle < 0 {
 		return config{}, fmt.Errorf("robotgo-mcp: --screenshot-settle must not be negative")
+	}
+	if cfg.clickSettle < 0 {
+		return config{}, fmt.Errorf("robotgo-mcp: --click-settle must not be negative")
 	}
 	if cfg.transport != "stdio" && cfg.transport != "http" {
 		return config{}, fmt.Errorf("robotgo-mcp: unsupported transport %q", cfg.transport)
