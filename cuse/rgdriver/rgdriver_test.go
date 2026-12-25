@@ -79,14 +79,21 @@ func TestMoveAndLocationForwardUnchanged(t *testing.T) {
 	wantErr := errors.New("move failed")
 	var gotX, gotY int
 	d := newWithBackend(backend{
-		move:     func(x, y int, _ ...int) error { gotX, gotY = x, y; return wantErr },
-		location: func() (int, int) { return 301, 402 },
+		move:        func(x, y int, _ ...int) error { gotX, gotY = x, y; return wantErr },
+		location:    func() (int, int) { return 301, 402 },
+		locationErr: func() error { return wantErr },
 	})
 	if err := d.Move(101, 202); err != wantErr || gotX != 101 || gotY != 202 {
 		t.Fatalf("M2-RG-MOUSE: Move args=(%d,%d) err=%v", gotX, gotY, err)
 	}
 	if x, y := d.Location(); x != 301 || y != 402 {
 		t.Fatalf("M2-RG-MOUSE: Location()=(%d,%d)", x, y)
+	}
+	if err := d.LocationErr(); err != wantErr {
+		t.Fatalf("M2-RG-MOUSE: LocationErr()=%v", err)
+	}
+	if New().b.locationErr == nil {
+		t.Fatal("M2-RG-MOUSE: New leaves locationErr unset")
 	}
 }
 

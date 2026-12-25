@@ -30,6 +30,7 @@ type backend struct {
 	captureImg    func(...int) (image.Image, error)
 	move          func(int, int, ...int) error
 	location      func() (int, int)
+	locationErr   func() error
 	click         func(...any) error
 	toggle        func(...any) error
 	keyToggle     func(string, ...any) error
@@ -47,6 +48,7 @@ type Driver struct{ b backend }
 
 var _ cuse.Driver = (*Driver)(nil)
 var _ interface{ Access() error } = (*Driver)(nil)
+var _ interface{ LocationErr() error } = (*Driver)(nil)
 
 func New() *Driver {
 	return newWithBackend(backend{
@@ -55,6 +57,7 @@ func New() *Driver {
 		captureImg:    robotgo.CaptureImg,
 		move:          robotgo.Move,
 		location:      robotgo.Location,
+		locationErr:   cursorReadable,
 		click:         robotgo.Click,
 		toggle:        robotgo.Toggle,
 		keyToggle:     robotgo.KeyToggle,
@@ -106,6 +109,9 @@ func (d *Driver) Capture(x, y, w, h int) (image.Image, error) {
 func (d *Driver) Move(x, y int) error { return d.b.move(x, y) }
 
 func (d *Driver) Location() (int, int) { return d.b.location() }
+
+// LocationErr reports whether the pointer position can be read at all.
+func (d *Driver) LocationErr() error { return d.b.locationErr() }
 
 func (d *Driver) Click(button string, double bool) error { return d.b.click(button, double) }
 

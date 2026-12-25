@@ -244,7 +244,13 @@ func (e *Executor) executeOne(ctx context.Context, action Action) Result {
 	}
 	x, y := e.driver.Location()
 	if x == 0 && y == 0 {
-		return failure(errors.New("cuse: failsafe stopped execution at origin"))
+		// A driver may also report the origin when the position cannot be read.
+		if d, ok := e.driver.(interface{ LocationErr() error }); ok {
+			if err := d.LocationErr(); err != nil {
+				return failure(fmt.Errorf("cuse: cannot read the mouse position, so nothing was done; the screen may be locked or showing a permission prompt. Ask the user to check it, then retry: %w", err))
+			}
+		}
+		return failure(errors.New("cuse: failsafe stopped execution at origin: the mouse pointer is in the top-left corner of the screen, which is the user's emergency stop. Ask the user to move it away before retrying"))
 	}
 	if e.closed {
 		return failure(errExecutorClosed)

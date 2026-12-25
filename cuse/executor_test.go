@@ -456,3 +456,38 @@ func ditheredImage(w, h int) image.Image {
 func pngDecode(data []byte) (image.Image, error) {
 	return png.Decode(strings.NewReader(string(data)))
 }
+
+// unreadableDriver reports the origin because the position cannot be read.
+type unreadableDriver struct {
+	*fakeDriver
+	err error
+}
+
+func (d unreadableDriver) LocationErr() error { return d.err }
+
+// Both cases refuse the action; only the reason differs.
+func TestOriginTellsFailsafeFromUnreadablePointer(t *testing.T) {
+	unreadable := errors.New("GetCursorPos: Access is denied.")
+	for _, tc := range []struct {
+		err       error
+		want, not string
+	}{
+		{nil, "failsafe stopped execution at origin", "cannot read the mouse position"},
+		{unreadable, "cannot read the mouse position", "failsafe"},
+	} {
+		d := newFakeDriver()
+		d.locationX, d.locationY = 0, 0
+		e, err := NewExecutor(unreadableDriver{d, tc.err}, &fakeGate{}, ScaleConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.resetCalls()
+		result := e.Execute(context.Background(), []Action{{Name: "mouse_move", Coordinate: point(10, 10)}})[0]
+		if result.Err == nil || !strings.Contains(result.Err.Error(), tc.want) || strings.Contains(result.Err.Error(), tc.not) || tc.err != nil && !errors.Is(result.Err, tc.err) {
+			t.Errorf("LocationErr %v: got %v", tc.err, result.Err)
+		}
+		if len(d.calls) != 1 || d.calls[0].name != "location" {
+			t.Errorf("LocationErr %v: driver calls = %v, want Location only", tc.err, d.calls)
+		}
+	}
+}
