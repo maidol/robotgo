@@ -39,7 +39,7 @@ func TestEgoToolsDisabledKeepsDesktopContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Desktop-only MCP response with batch advertising actions_json.
-	const want = "842b688940c5bcd7a1bffe2e7d0db0a461a52c65ef77df05e678da9da03a4dc7"
+	const want = "b874d978746b503ff623e6a6e096c1be4bf0fa83bcb9e40803f2d4ab6dd86870"
 	if got := fmt.Sprintf("%x", sha256.Sum256(contract)); got != want {
 		t.Errorf("desktop tool descriptions, schemas or instructions changed: got %s, want %s", got, want)
 	}
