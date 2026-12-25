@@ -164,6 +164,7 @@ type SpaceRequest struct {
 	ID          string `json:"element,omitempty"`
 	Text        string `json:"text"`
 	Direction   string `json:"direction,omitempty"`
+	Find        string `json:"find,omitempty"`
 	ActionsJSON string `json:"actions_json,omitempty"`
 }
 
@@ -692,7 +693,16 @@ func validButtonLabel(id string) bool {
 		strings.TrimSpace(label) == label && !strings.ContainsFunc(label, unicode.IsControl)
 }
 
+// validFind reports whether text can be searched for in link texts.
+func validFind(text string) bool {
+	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= 72 &&
+		strings.TrimSpace(text) != "" && !strings.ContainsFunc(text, unicode.IsControl)
+}
+
 func validSpaceRequest(r SpaceRequest) (write, ok bool) {
+	if r.Find != "" && (r.Op != "read" || !validFind(r.Find)) {
+		return false, false
+	}
 	if r.Op == "tabs" || r.Op == "new_tab" {
 		return r.Op == "new_tab", r.Tab == "" && r.URL == "" && r.ID == "" && r.Text == "" && r.Direction == ""
 	}

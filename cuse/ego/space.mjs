@@ -173,7 +173,7 @@ async function pinnedDocument(page, url, within = direct) {
 
 // This fixed function never evaluates caller code or constructs a selector from
 // caller input. IDs are discovered on the live page, not configured in advance.
-function operate({op, id, text, direction, url, observeClick}) {
+function operate({op, id, text, direction, url, observeClick, find}) {
   if (this !== document || window !== window.top || location.href !== url) return null;
   // A text field's value is never used as a label: it may be private.
   const label = el => (el.getAttribute('aria-label') || el.innerText ||
@@ -181,16 +181,35 @@ function operate({op, id, text, direction, url, observeClick}) {
   const name = el => 'button=' + label(el).replace(/\s+/g, ' ');
   const buttons = () => [...document.querySelectorAll('button,input[type="button" i]')]
     .filter(el => el.type === 'button' && el.getClientRects().length);
+  const squeeze = s => s.replace(/\s+/g, ' ').trim();
+  // Visible links to other pages, one per address, with the text shown.
+  const links = () => [...document.querySelectorAll('a[href]')]
+    .filter(el => el.tagName === 'A' && /^https?:$/.test(el.protocol) && el.href.length <= 300 &&
+      el.href.split('#')[0] !== location.href.split('#')[0] && el.getClientRects().length && label(el))
+    .map(el => [squeeze(label(el)), el.href])
+    .filter(([, href], i, all) => all.findIndex(other => other[1] === href) === i);
+  if (op === 'read' && find) {
+    const hits = links().filter(([text]) => text.toLowerCase().includes(squeeze(find).toLowerCase()));
+    const note = !hits.length ? 'No link text on this page contains that. Try a shorter part of the text.' :
+      hits.length > 10 ? `Showing 10 of ${hits.length} links. Use a longer part of the text.` : '';
+    return {title: document.title.slice(0,120), ...(note && {links_note: note}),
+      links: hits.slice(0,10).map(([text, href]) => [text.slice(0,72), href])};
+  }
   if (op === 'read') {
     const found = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id],iframe,frame')];
     const isFrame = el => /^i?frame$/i.test(el.tagName);
     const elements = found.filter(el => !isFrame(el));
-    // Only say that visible frames were skipped: never read them or give their
-    // address. Hidden and one-pixel frames are mostly trackers.
-    const frames = found.filter(isFrame).filter(el => {
+    // Say that visible frames were skipped, never read them. Give an address
+    // only on the page's own site and without a query, which may hold a token.
+    // Hidden and one-pixel frames are mostly trackers.
+    const shown = found.filter(isFrame).filter(el => {
       const {width, height} = el.getBoundingClientRect();
       return width > 1 && height > 1 && getComputedStyle(el).visibility === 'visible';
-    }).length;
+    });
+    const frames = shown.length;
+    const frameURLs = shown.map(el => el.src).filter(src => typeof src === 'string' && src.length <= 300 &&
+      src.startsWith(location.origin + '/') && !/[?#]/.test(src)).slice(0,3);
+    const linked = links().length;
     // Buttons without an ID follow the controls with one, and only when their
     // name is not empty, not too long and not shared with another button.
     const names = buttons().map(name);
@@ -199,6 +218,8 @@ function operate({op, id, text, direction, url, observeClick}) {
     // The note comes before text so that output truncation cannot drop it.
     return {title: document.title.slice(0,120),
       ...(frames && {unread_frames: `${frames} embedded frame(s) on this page were not read; their content is missing from text and controls.`}),
+      ...(frameURLs.length && {frame_urls: frameURLs}),
+      ...(linked && {links_note: `${linked} links not listed. For an address, call ego_read with find=<part of the link text>.`}),
       text: (document.body?.innerText ?? '').slice(0,1600),
       controls: elements.filter(el => el.type !== 'password' && el.getClientRects().length).map(el =>
         [el.id.slice(0,128), el.tagName, label(el).slice(0,72),
@@ -252,10 +273,10 @@ function chunks(data) {
 
 const sameOrigin = (a, b) => webURL(a) && new URL(a).origin === new URL(b).origin;
 
-function callDocument(page, doc, {op, id, text, direction, url, observeClick}) {
+function callDocument(page, doc, {op, id, text, direction, url, observeClick, find}) {
   return page.cdp('Runtime.callFunctionOn', {objectId:doc.objectId,
     functionDeclaration:operate.toString(), returnByValue:true,
-    arguments:[{value:{op,id,text,direction,url,observeClick}}]});
+    arguments:[{value:{op,id,text,direction,url,observeClick,find}}]});
 }
 
 function validBatch(actions) {
@@ -487,7 +508,7 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark 
     await noStop(p.stopPath);
     actionStarted = writes.has(p.op);
     mark('action');
-    const reply = await callDocument(page, doc, {op:p.op,id:p.element,text:p.text,direction:p.direction,url:tab.url});
+    const reply = await callDocument(page, doc, {op:p.op,id:p.element,text:p.text,direction:p.direction,url:tab.url,find:p.op === 'read' ? p.find : undefined});
     if (reply?.exceptionDetails) return actionStarted ? unknown : denied;
     const value = reply?.result?.value;
     if (value === 'denied') return refuse('element_unavailable');

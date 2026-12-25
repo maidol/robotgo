@@ -57,7 +57,7 @@ func TestEgoBatchFamilyDescriptionsSteerToBatch(t *testing.T) {
 	want := map[string]string{
 		"ego_batch":      "Run 1–12 fill, click or read actions in order on one document in the specified managed tab. actions_json is a JSON array of objects with action, element (fill/click), and text (fill). element is the first column of ego_read, copied exactly, never a CSS selector, for example [{\"action\":\"fill\",\"element\":\"startDate\",\"text\":\"2026-01-05\"},{\"action\":\"click\",\"element\":\"button=Search\"}]. Stops on the first failure; no replay. Obtain confirmation before any action that sends or submits data. Use one batch for a known sequence of fill, click and read actions instead of calling ego_fill, ego_click and ego_read one by one. Element ids must be current; if the page may have changed since you got them, get them again first. End with read to check the results, except on a signed-in page, where read must not be used. Put a click that navigates to another page or reloads this one, such as a search button, last, because that ends the batch; then call ego_read for the results. Do not put a click that sends or submits data in the same batch as the fills it depends on; confirm, then send it in its own batch. Use ego_navigate, not a batch, to change pages.",
 		"ego_screenshot": "Return a viewport screenshot of one Ego tab. Its positions are inside the page: never use them for desktop clicks.",
-		"ego_read":       "Read bounded visible text and discover controls in one Ego tab. Each control is [id, tag, label, type]; type is set for inputs and buttons. A button without an ID is listed as button=<label>; pass that as element to click it. unread_frames appears when the page embeds visible frames; their content was not read." + single,
+		"ego_read":       "Read bounded visible text and discover controls in one Ego tab. Each control is [id, tag, label, type]; type is set for inputs and buttons. A button without an ID is listed as button=<label>; pass that as element to click it. unread_frames appears when the page embeds visible frames; their content was not read. frame_urls lists the addresses of those on the same site; open one with ego_navigate to read it. Links are only counted: to get addresses, set find to part of a link's text, for example find=\"Annual report\", and only the matching links are returned as [text, address]; open one with ego_navigate." + single,
 		"ego_click":      "Click a visible button of type=button by its live DOM ID, or by button=<label> as ego_read lists it when it has no ID. Obtain confirmation before any action that sends or submits data." + single,
 		"ego_fill":       "Fill a visible textarea or text/search input by its live DOM ID without submitting it. Other input types, such as email, are refused. Text with line breaks needs a textarea." + single,
 	}
@@ -94,6 +94,31 @@ func TestDedicatedNewTabTool(t *testing.T) {
 	r, err = client.CallTool(t.Context(), &mcp.CallToolParams{Name: "ego_new_tab", Arguments: map[string]any{"tab": "p7"}})
 	if err == nil && (!r.IsError || r.StructuredContent != nil) {
 		t.Fatalf("unexpected label was not rejected by schema: %+v", r)
+	}
+}
+
+func TestDedicatedEgoReadFind(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	// A zero-value DedicatedSpace refuses valid input with its own reason.
+	RegisterEgoSpace(t.Context(), server, &ego.DedicatedSpace{})
+	client := connectEgoServer(t, server)
+	for _, tc := range []struct {
+		tool, reason string
+		args         map[string]any
+	}{
+		{"ego_read", "busy_or_unavailable", map[string]any{"tab": "p1"}},
+		{"ego_read", "busy_or_unavailable", map[string]any{"tab": "p1", "find": "rates"}},
+		{"ego_read", "arguments", map[string]any{"tab": "p1", "find": " "}},
+		{"ego_screenshot", "", map[string]any{"tab": "p1", "find": "rates"}},
+	} {
+		result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := result.StructuredContent.(map[string]any)
+		if reason, _ := body["reason"].(string); !result.IsError || reason != tc.reason {
+			t.Errorf("%s %v: result=%+v, want reason=%q", tc.tool, tc.args, result, tc.reason)
+		}
 	}
 }
 
