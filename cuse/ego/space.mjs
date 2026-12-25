@@ -188,13 +188,6 @@ function operate({op, id, text, direction, url, observeClick, find}) {
       el.href.split('#')[0] !== location.href.split('#')[0] && el.getClientRects().length && label(el))
     .map(el => [squeeze(label(el)), el.href])
     .filter(([, href], i, all) => all.findIndex(other => other[1] === href) === i);
-  if (op === 'read' && find) {
-    const hits = links().filter(([text]) => text.toLowerCase().includes(squeeze(find).toLowerCase()));
-    const note = !hits.length ? 'No link text on this page contains that. Try a shorter part of the text.' :
-      hits.length > 10 ? `Showing 10 of ${hits.length} links. Use a longer part of the text.` : '';
-    return {title: document.title.slice(0,120), ...(note && {links_note: note}),
-      links: hits.slice(0,10).map(([text, href]) => [text.slice(0,72), href])};
-  }
   if (op === 'read') {
     const found = [...document.querySelectorAll('a[id],button[id],input[id],textarea[id],select[id],[role="button"][id],iframe,frame')];
     const isFrame = el => /^i?frame$/i.test(el.tagName);
@@ -209,16 +202,24 @@ function operate({op, id, text, direction, url, observeClick, find}) {
     const frames = shown.length;
     const frameURLs = shown.map(el => el.src).filter(src => typeof src === 'string' && src.length <= 300 &&
       src.startsWith(location.origin + '/') && !/[?#]/.test(src)).slice(0,3);
+    // The note comes before text so that output truncation cannot drop it.
+    const head = {title: document.title.slice(0,120),
+      ...(frames && {unread_frames: `${frames} embedded frame(s) on this page were not read; their content is missing from text and controls.`}),
+      ...(frameURLs.length && {frame_urls: frameURLs})};
+    if (find) {
+      const hits = links().filter(([text]) => text.toLowerCase().includes(squeeze(find).toLowerCase()));
+      const note = !hits.length ? 'No link text contains that. find searches link texts only: call ego_read with find empty for the page text, controls and embedded pages.' :
+        hits.length > 10 ? `Showing 10 of ${hits.length} links. Use a longer part of the text.` : '';
+      return {...head, ...(note && {links_note: note}),
+        links: hits.slice(0,10).map(([text, href]) => [text.slice(0,72), href])};
+    }
     const linked = links().length;
     // Buttons without an ID follow the controls with one, and only when their
     // name is not empty, not too long and not shared with another button.
     const names = buttons().map(name);
     const unnamed = buttons().filter(el => !el.id && name(el).length > 7 && name(el).length <= 79 &&
       names.filter(n => n === name(el)).length === 1);
-    // The note comes before text so that output truncation cannot drop it.
-    return {title: document.title.slice(0,120),
-      ...(frames && {unread_frames: `${frames} embedded frame(s) on this page were not read; their content is missing from text and controls.`}),
-      ...(frameURLs.length && {frame_urls: frameURLs}),
+    return {...head,
       ...(linked && {links_note: `${linked} links not listed. For an address, call ego_read with find=<part of the link text>.`}),
       text: (document.body?.innerText ?? '').slice(0,1600),
       controls: elements.filter(el => el.type !== 'password' && el.getClientRects().length).map(el =>

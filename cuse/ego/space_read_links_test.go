@@ -53,7 +53,8 @@ els = [rate, link('Daily Rates', rate.href), link('Rates archive', 'https://othe
 assert.deepEqual(await read('daily rates'), {title:'t', links:[['Daily Rates', rate.href]]}, 'ignores case, spacing and repeats');
 assert.deepEqual(await read('rates'), {title:'t', links:[['Daily Rates', rate.href], ['Rates archive', 'https://other.test/a?id=7']]});
 assert.deepEqual(await read('nothing'), {title:'t', links:[],
-  links_note:'No link text on this page contains that. Try a shorter part of the text.'});
+  links_note:'No link text contains that. find searches link texts only: call ego_read with find empty for the page text, controls and embedded pages.'});
+assert.deepEqual(await read(''), await read(), 'an empty find is a plain read');
 assert.deepEqual(await read(), {title:'t',
   links_note:'3 links not listed. For an address, call ego_read with find=<part of the link text>.',
   text:'b', controls:[]}, 'a plain read says how to get addresses');
@@ -68,6 +69,9 @@ els = [iframe('https://example.test/app/Query.do'), iframe('https://example.test
 const framed = await read();
 assert.deepEqual(framed.frame_urls, ['https://example.test/app/Query.do'], 'same site, without a query');
 assert.ok(framed.unread_frames.startsWith('4 embedded frame(s) '));
+const {unread_frames, frame_urls} = framed;
+assert.deepEqual(await read('query'), {title:'t', unread_frames, frame_urls, links:[],
+  links_note:'No link text contains that. find searches link texts only: call ego_read with find empty for the page text, controls and embedded pages.'}, 'a search reports frames too');
 `)
 }
 
