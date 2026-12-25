@@ -107,7 +107,7 @@ func denialReason(code string) string {
 	case "stopped", "space_absent", "tab_unavailable", "tab_occupied", "tab_not_web", "page_changed",
 		"element_unavailable", "identity_mismatch", "registry_unavailable", "registry_not_array",
 		"registry_id_missing", "registry_id_invalid_number", "registry_id_decimal_string",
-		"registry_id_other", "space_lookup_failed", "space_lookup_mismatch", "page_busy":
+		"registry_id_other", "space_lookup_failed", "space_lookup_mismatch", "page_busy", "page_load_failed":
 		return code
 	}
 	return "browser_or_guard"
@@ -117,7 +117,7 @@ func denialReason(code string) string {
 // nothing more to say than the reason itself.
 func Hint(status, reason string) string {
 	if status == "outcome_unknown" {
-		return "The write may or may not have happened. Do not repeat it. Further writes stay locked; reads still work."
+		return "The write may or may not have happened. Do not repeat it. Further writes stay locked; reads still work. To write again, the user can close this Space in Ego, then call ego_tabs for a new temporary Space."
 	}
 	switch reason {
 	case "arguments":
@@ -140,6 +140,8 @@ func Hint(status, reason string) string {
 		return "The tab has no web page; use ego_open or ego_navigate first."
 	case "page_changed":
 		return "The page changed during the call; call ego_read again, except on a signed-in page, where read must not be used."
+	case "page_load_failed":
+		return "The page did not load: the tab shows the browser's error page, so reading it again will not help. Writes are not locked by this. Use ego_navigate to try another address, or this one again later."
 	case "page_busy":
 		return "The page is running a script and is not responding. Nothing was sent. Wait a few seconds and call again; ego_tabs still works."
 	case "element_unavailable":

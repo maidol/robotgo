@@ -114,14 +114,42 @@ function budget(ms) {
   };
 }
 
+// When a load fails, the browser commits its own error page: the tab still
+// reports the requested address, and the frame names it in unreachableUrl.
+class LoadFailed extends Error {}
+
+async function topFrame(page, within) {
+  return (await within(() => page.cdp('Page.getFrameTree'))).frameTree?.frame ?? {};
+}
+
+const unreachable = frame => typeof frame?.unreachableUrl === 'string' ? frame.unreachableUrl : '';
+
+// Reports whether a navigation ended on the browser's error page. before is the
+// frame seen before it: the error page must be a new document, and an earlier
+// error page that reloads itself does not count. Anything unclear is false.
+async function navigationFailed(page, before, url, within, wait) {
+  if (!before?.id || !before.loaderId) return false;
+  try {
+    for (;;) {
+      const frame = await topFrame(page, within);
+      const address = unreachable(frame);
+      if (webURL(address) && frame.id === before.id && frame.loaderId && frame.loaderId !== before.loaderId)
+        return address === new URL(url).href || address !== unreachable(before);
+      if (!wait) return false;
+      await within(() => new Promise(resolve => setTimeout(resolve, 50)));
+    }
+  } catch { return false; }
+}
+
 async function pinnedDocument(page, url, within = direct) {
   const frame = async within => {
-    const {frame} = (await within(() => page.cdp('Page.getFrameTree'))).frameTree ?? {};
+    const frame = await topFrame(page, within);
     // CDP reports the fragment separately; keep the full URL in the binding.
-    if (!frame?.id || !frame.loaderId || frame.parentId || typeof frame.url !== 'string') throw new Error('document');
-    return {key:JSON.stringify([frame.id,frame.loaderId]), url:frame.url + (frame.urlFragment ?? '')};
+    if (!frame.id || !frame.loaderId || frame.parentId || typeof frame.url !== 'string') throw new Error('document');
+    return {key:JSON.stringify([frame.id,frame.loaderId]), url:frame.url + (frame.urlFragment ?? ''), failed:unreachable(frame) !== ''};
   };
   const first = await frame(within);
+  if (first.failed) throw new LoadFailed();
   if (first.url !== url) throw new Error('document');
   const {root} = await within(() => page.cdp('DOM.getDocument', {depth:0}));
   if (root?.nodeType !== 9 || !Number.isSafeInteger(root.backendNodeId) || root.backendNodeId < 1) throw new Error('document');
@@ -416,16 +444,26 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark 
       if (!webURL(p.url)) return denied;
       mark('check_tab');
       if (!await isCurrent()) return refuse('page_changed');
+      let before = null;
+      try { before = await topFrame(page, budget(Math.min(busyMs, 1000))); } catch {}
       await noStop(p.stopPath);
       actionStarted = true;
       mark('action');
-      await page.goto(p.url, {timeout:40000});
+      let threw = false;
+      try { await page.goto(p.url, {timeout:40000}); } catch { threw = true; }
       mark('verify');
+      // goto may throw just before the error page is in place, so wait for it.
+      const failed = await navigationFailed(page, before, p.url, budget(busyMs), threw);
       const after = await currentTab();
+      if (failed && after) return refuse('page_load_failed');
+      if (threw) return unknown;
       return after && webURL(after.url) ? ok() : unknown;
     }
     if (!webURL(tab.url)) return refuse('tab_not_web');
     if (p.op === 'screenshot') {
+      let shown = null;
+      try { shown = await topFrame(page, budget(busyMs)); } catch {}
+      if (unreachable(shown)) return refuse('page_load_failed');
       mark('action');
       const shot = await page.cdp('Page.captureScreenshot', {format:'jpeg',quality:65,captureBeyondViewport:false});
       mark('verify');
@@ -440,6 +478,7 @@ export async function runSpace(p, checkStop, claimWrite = claimBatchWrite, mark 
     mark('pin_document');
     try { doc = await pinnedDocument(page, tab.url, budget(busyMs)); }
     catch (err) {
+      if (err instanceof LoadFailed) return refuse('page_load_failed');
       return err instanceof PageBusy ? refuse('page_busy') : err?.message === 'document' ? refuse('page_changed') : denied;
     }
     if (p.op === 'batch') return await runBatch(p, noStop, page, doc, tab.url, currentTab, isCurrent, claimWrite, mark, busyMs);

@@ -178,7 +178,7 @@ func TestBridgeDenialCodesWhitelisted(t *testing.T) {
 
 func TestHintText(t *testing.T) {
 	for _, tc := range []struct{ status, reason, want string }{
-		{"outcome_unknown", "", "The write may or may not have happened. Do not repeat it. Further writes stay locked; reads still work."},
+		{"outcome_unknown", "", "The write may or may not have happened. Do not repeat it. Further writes stay locked; reads still work. To write again, the user can close this Space in Ego, then call ego_tabs for a new temporary Space."},
 		{"denied", "write_locked", "An earlier write is unconfirmed. Reads still work. Check the page and do not repeat that write. To write again, the user can close this Space in Ego, then call ego_tabs for a new temporary Space."},
 		{"denied", "boot_changed", "Windows restarted since the Space was saved. The user must reset the saved Ego state; see the README."},
 		{"denied", "busy", "Another Ego call holds the Space, or its state directory cannot be opened."},
@@ -190,6 +190,7 @@ func TestHintText(t *testing.T) {
 		{"denied", "tab_occupied", "The tab already holds a page; use ego_navigate."},
 		{"denied", "tab_not_web", "The tab has no web page; use ego_open or ego_navigate first."},
 		{"denied", "page_changed", "The page changed during the call; call ego_read again, except on a signed-in page, where read must not be used."},
+		{"denied", "page_load_failed", "The page did not load: the tab shows the browser's error page, so reading it again will not help. Writes are not locked by this. Use ego_navigate to try another address, or this one again later."},
 		{"denied", "element_unavailable", "Call ego_read for current control IDs, except on a signed-in page, where read must not be used; only visible, enabled controls work: fill needs a textarea or a text/search input (no line breaks in an input), click needs a button of type button, by ID or, if it has no ID, as button=<label> with a label only one button has."},
 		{"denied", "browser_or_guard", "Unclassified browser failure; this does not by itself mean a guard blocked the call."},
 		{"denied", "timeout", "The call ran out of time. You may call it again."},
