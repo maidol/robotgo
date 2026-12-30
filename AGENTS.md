@@ -82,13 +82,14 @@ robotgo/
 ├── libei/      # pure-Go libei/xdg-portal backend (GNOME/KDE); //go:build linux
 ├── pub/        # pure-Go shared config/helpers: KeySleep, MouseSleep, DisplayID, MilliSleep, Sleep, SetDelay
 ├── mcp/        # MCP server package (mcp.go, a bare `package mcp` stub)
-├── cuse/       # computer/, browser/, gui/ — empty placeholder dirs
+├── cmd/        # robotgo-mcp/ — computer-use MCP server over stdio or HTTP; cmd.go is a placeholder CLI
+├── cuse/       # computer-use core of robotgo-mcp: executor.go, driver.go; mcpserver/ (MCP tools), guard/ (HTTP trust boundary), rgdriver/ (RobotGo driver), ego/ (browser tools), agent/ (placeholder)
 ├── event/      # C headers for android/ios global hooks (event_c.h)
 ├── cv/         # OpenCV helper (gocv.go)
 ├── examples/   # main.go + mouse, key, screen, window, scale — runnable main.go
 ├── lang/       # translated READMEs (de, es, fr, ja, ko, pt, ru, zh, zht)
 ├── skills/     # SKILL.md (agent skill descriptor)
-├── docs/       # install.md, keys.md, CHANGELOG.md, README.md, robotgo-logo.svg, archive/
+├── docs/       # install.md, keys.md, CHANGELOG.md, README.md, ego-web-tasks.md, ego-webmail/, robotgo-logo.svg, archive/
 ├── test/       # index.html; tmp/, logs/ are git-ignored scratch dirs
 └── .github/workflows/go.yml, .circleci/config.yml
 ```
