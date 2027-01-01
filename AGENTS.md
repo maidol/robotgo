@@ -138,6 +138,7 @@ Key subpackage relationships: the root `robotgo` package pulls C code from `scre
 - `github.com/jezek/xgb`, `github.com/jezek/xgbutil` — X11 protocol on Linux (also the `x11/` pure-Go backend).
 - `github.com/vcaesar/go-wayland` — Wayland protocol client (used by the `wayland/` pure-Go backend).
 - `github.com/godbus/dbus/v5` — D-Bus, used on Linux for Wayland/desktop ops and the `libei/` xdg-portal backend.
+- `github.com/modelcontextprotocol/go-sdk` — MCP server SDK (used by `cmd/robotgo-mcp` and `cuse/mcpserver/`).
 - `github.com/tailscale/win`, `golang.org/x/sys` (direct); `github.com/dblohm7/wingoes`, `github.com/yusufpapurcu/wmi`, `github.com/go-ole/go-ole` (indirect) — Windows system APIs (also used by the `win/` pure-Go backend).
 - `github.com/ebitengine/purego` — direct; dlopen + `objc` runtime for the `darwin/` pure-Go backend. `github.com/gen2brain/shm` — indirect shared-memory helper for screenshot paths.
 - `github.com/vcaesar/keycode` — cross-platform keycode mapping (used by `key/`).
